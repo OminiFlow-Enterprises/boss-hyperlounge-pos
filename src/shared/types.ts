@@ -17,7 +17,7 @@ export type LedgerType =
 
 export type LedgerDirection = "CREDIT" | "DEBIT";
 
-export type PaymentMode = "CASH" | "UPI" | "PAYTM" | "CARD" | "MEMBER_CARD" | "OTHER";
+export type PaymentMode = "CASH" | "HO CASH" | "UPI" | "PAYTM" | "CARD" | "MEMBER_CARD" | "OTHER";
 
 export type TableStatus =
   | "AVAILABLE"

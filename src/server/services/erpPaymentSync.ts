@@ -55,12 +55,16 @@ function modeKey(value: string) {
   return value.trim().toUpperCase().replace(/^\d+\s+/, "").replace(/[^A-Z0-9]/g, "");
 }
 
+function suppliedPaymentMode(entry: Entry) {
+  return entry.payment_mode?.trim() || entry.erp_payment_mode?.trim() || entry.save_booking?.PaymentMode?.trim();
+}
+
 function paymentMode(entry: Entry, fallback = "CASH"): { mop: string; mode: PaymentMode } {
-  const source = entry.payment_mode?.trim() || entry.erp_payment_mode?.trim() ||
-    entry.save_booking?.PaymentMode?.trim() || fallback;
+  const source = suppliedPaymentMode(entry) || fallback;
   const accountName = source.replace(/^\s*(?:bank\s*transfer|card|upi)\s*\/\s*/i, "");
   const key = modeKey(accountName);
-  if (key === "CASH" || key === "HOCASH") return { mop: "CASH", mode: "CASH" };
+  if (key === "CASH") return { mop: "CASH", mode: "CASH" };
+  if (key === "HOCASH") return { mop: "HO CASH", mode: "HO CASH" };
   if (["BANKTRANSFER", "CARD", "UPI", "ONLINE"].includes(key)) {
     return { mop: "BANK TRANSFER / Bank payment", mode: "CARD" };
   }
@@ -106,8 +110,113 @@ function createBooking(ctx: AppContext, entry: Entry, entryId: string) {
   return `POS-${row.number}`;
 }
 
+function updateCardBalance(ctx: AppContext, cardReference: string | number, amount: number, entryId: string, entry: Entry) {
+  const reference = String(cardReference).trim();
+  const cardNo = reference.replace(/^\d{4}-\d{2}-\d{2}-/, "").padStart(4, "0");
+  const card = cards.findCardByScan(ctx, reference) ?? cards.findCardByScan(ctx, cardNo);
+  if (!card) throw new Error("Server payment card not found");
+  cards.assertUsable(card);
+
+  const coverKey = `cover:${entryId}`;
+  const cover = ctx.db.prepare("SELECT id, card_id FROM card_ledger WHERE idempotency_key = ?")
+    .get(coverKey) as { id: string; card_id: string } | undefined;
+  if (cover && cover.card_id !== card.id) throw new Error("Server cover charge belongs to a different card");
+
+  if (amount === 0 && cover) {
+    ctx.db.prepare("DELETE FROM sync_queue WHERE entity_type = 'card_ledger' AND entity_id = ?").run(cover.id);
+    ctx.db.prepare("DELETE FROM card_ledger WHERE id = ?").run(cover.id);
+  }
+  if (amount > 0) cards.expireOvernightBalance(ctx, card.id);
+
+  const fee = cards.CARD_RECHARGE_FEE;
+  const needsCover = amount > 0 && !cover;
+  const netAmount = Math.max(0, amount - fee);
+  const targetPaid = netAmount + (needsCover ? fee : 0);
+  const balance = cards.balancesFromLedger(ctx, card.id);
+  const paidDelta = targetPaid - balance.paid;
+  const bonusDelta = -balance.bonus;
+  for (const [direction, sign] of [["CREDIT", 1], ["DEBIT", -1]] as const) {
+    const paidAmount = Math.max(0, paidDelta * sign);
+    const bonusAmount = Math.max(0, bonusDelta * sign);
+    if (!paidAmount && !bonusAmount) continue;
+    cards.writeLedger(ctx, {
+      cardId: card.id, type: "ADJUSTMENT", direction, paidAmount, bonusAmount,
+      referenceNumber: entryId, reason: "Server card balance update", idempotencyKey: idempotencyKey("erp-balance"),
+    });
+  }
+  if (needsCover) {
+    cards.writeLedger(ctx, {
+      cardId: card.id, type: "ADJUSTMENT", direction: "DEBIT", paidAmount: fee, bonusAmount: 0,
+      referenceNumber: entryId, reason: "Server card cover charge", idempotencyKey: coverKey,
+    });
+  } else if (!paidDelta && !bonusDelta) {
+    ctx.db.prepare("UPDATE member_cards SET paid_balance = ?, bonus_balance = 0 WHERE id = ?")
+      .run(targetPaid, card.id);
+  }
+
+  syncBookingAdvance(ctx, card, entryId, entry, amount, netAmount);
+}
+
+function syncBookingAdvance(
+  ctx: AppContext, card: cards.CardRow, entryId: string, entry: Entry,
+  amount: number, netAmount: number,
+) {
+  const reference = String(entry.erp_booking_no ?? entry.booking_no ?? "").trim();
+  const reservation = /^POS-(\d+)$/.exec(reference);
+  const bookings = ctx.db.prepare(
+    `SELECT b.id, b.reservation_no, b.advance, b.mop, b.created_at
+     FROM bookings b JOIN card_ledger l ON l.idempotency_key = 'adv:' || b.id
+     WHERE l.card_id = ? AND b.id LIKE 'erp-sync:%'
+       AND (b.reservation_no = ? OR (? = '' AND (b.id = ? OR b.created_at >= ?)))
+     ORDER BY (b.id = ?) DESC
+     LIMIT 2`,
+  ).all(card.id, reservation ? Number(reservation[1]) : null, reference, prefix + entryId,
+    businessDayStart().toISOString(), prefix + entryId) as Booking[];
+  const booking = bookings[0];
+  if (!booking) return;
+  if (!reference && booking.id !== prefix + entryId && bookings.length > 1) return;
+  if (suppliedPaymentMode(entry)) {
+    const updatedMode = paymentMode(entry);
+    if (updatedMode.mop !== booking.mop) {
+      updateBookingPaymentMode(ctx, booking, updatedMode);
+      audit(ctx, "ERP_PAYMENT_UPDATE", "booking", booking.id, "Server payment mode corrected",
+        { amount: booking.advance, mop: booking.mop }, { amount: booking.advance, mop: updatedMode.mop });
+      booking.mop = updatedMode.mop;
+    }
+  }
+  if (booking.advance === netAmount) return;
+
+  let reason = "Server card balance cleared";
+  if (amount > 0 && booking.advance !== 0) {
+    if (!reference && booking.id !== prefix + entryId) return;
+    reason = "Server card advance corrected";
+  } else if (amount > 0) {
+    const lastUpdate = ctx.db.prepare(
+      `SELECT reason FROM audit_log WHERE entity_type = 'booking' AND entity_id = ?
+       AND action = 'ERP_PAYMENT_UPDATE' AND reason <> 'Server payment mode corrected'
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ).get(booking.id) as { reason: string } | undefined;
+    if (lastUpdate?.reason !== "Server card balance cleared") return;
+    reason = "Server card advance restored";
+  }
+  ctx.db.prepare("UPDATE bookings SET advance = ? WHERE id = ?").run(netAmount, booking.id);
+  audit(ctx, "ERP_PAYMENT_UPDATE", "booking", booking.id, reason,
+    { amount: booking.advance, mop: booking.mop }, { amount: netAmount, mop: booking.mop });
+}
+
+function updateBookingPaymentMode(ctx: AppContext, booking: Booking, payment: ReturnType<typeof paymentMode>) {
+  ctx.db.prepare("UPDATE bookings SET mop = ? WHERE id = ?").run(payment.mop, booking.id);
+  ctx.db.prepare(
+    `UPDATE card_ledger SET payment_mode = ?, reference_number = ?
+     WHERE idempotency_key = ? OR (related_ledger_id = (
+       SELECT id FROM card_ledger WHERE idempotency_key = ?
+     ) AND reason = 'Server payment correction')`,
+  ).run(payment.mode, payment.mop.split(" / ")[1] ?? booking.id.slice(prefix.length),
+    `adv:${booking.id}`, `adv:${booking.id}`);
+}
+
 function updateBooking(ctx: AppContext, entry: Entry) {
-  const match = /^POS-(\d+)$/.exec(String(entry.erp_booking_no ?? entry.booking_no ?? ""));
+  const match = /^POS-(\d+)$/.exec(String(entry.erp_booking_no ?? entry.booking_no ?? "").trim());
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Payment was not booked by this POS");
   const booking = ctx.db.prepare("SELECT * FROM bookings WHERE reservation_no = ? AND id LIKE 'erp-sync:%'")
     .get(Number(match[1])) as Booking | undefined;
@@ -133,7 +242,8 @@ function updateBooking(ctx: AppContext, entry: Entry) {
       reason: "Server payment correction", idempotencyKey: idempotencyKey("erp-edit"),
     });
   }
-  ctx.db.prepare("UPDATE bookings SET advance = ?, mop = ? WHERE id = ?").run(amount, mop, booking.id);
+  if (mop !== booking.mop) updateBookingPaymentMode(ctx, booking, { mop, mode });
+  if (delta) ctx.db.prepare("UPDATE bookings SET advance = ? WHERE id = ?").run(amount, booking.id);
   audit(ctx, "ERP_PAYMENT_UPDATE", "booking", booking.id, "Server payment correction",
     { amount: booking.advance, mop: booking.mop }, { amount, mop });
 }
@@ -193,11 +303,13 @@ export async function syncErpPayments(ctx: AppContext, endpoint: URL, key: strin
   async function request(route: string, body?: object, optional = false): Promise<Entry[]> {
     const url = new URL(endpoint);
     url.searchParams.set("route", route);
-    url.searchParams.set("key", key);
+    const headers = new Headers({ Accept: "application/json", "X-ERP-SYNC-KEY": key });
+    if (route === "erp-sync-pending" || route === "erp-sync-ack") url.searchParams.set("key", key);
+    if (body) headers.set("Content-Type", "application/json");
     if (!body) url.searchParams.set("limit", String(batch));
     const response = await fetch(url, {
       method: body ? "POST" : "GET",
-      headers: body ? { Accept: "application/json", "Content-Type": "application/json" } : { Accept: "application/json" },
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeout),
       redirect: "error",
@@ -225,7 +337,15 @@ export async function syncErpPayments(ctx: AppContext, endpoint: URL, key: strin
       try {
         bookingNo = ctx.db.transaction(() => {
           if (updating) {
-            updateBooking(ctx, entry);
+            const cardReference = entry.card_no ?? entry.save_booking?.OtherRefrence ?? entry.erp_reference;
+            const bookingReference = entry.erp_booking_no ?? entry.booking_no;
+            const isBookingModeUpdate = /^POS-\d+$/.test(String(bookingReference ?? "").trim()) &&
+              suppliedPaymentMode(entry);
+            if (cardReference != null && entry.amount != null && !isBookingModeUpdate) {
+              updateCardBalance(ctx, cardReference, money(entry.amount), String(id).trim(), entry);
+            } else {
+              updateBooking(ctx, entry);
+            }
             return undefined;
           }
           return createBooking(ctx, entry, String(id).trim());

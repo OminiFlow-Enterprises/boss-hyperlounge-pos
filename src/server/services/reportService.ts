@@ -1,5 +1,5 @@
 import { assertPermission } from "../../shared/permissions.js";
-import { cleanPaymentReference } from "../../shared/paymentAccounts.js";
+import { cleanPaymentReference, HOOP_BANK_ACCOUNT } from "../../shared/paymentAccounts.js";
 import { formatTableNo } from "../../shared/tableLabel.js";
 import { businessDateRange as dateRange } from "../../shared/businessDate.js";
 import type { AppContext } from "../lib/context.js";
@@ -8,6 +8,7 @@ import { nextSequence, nowIso, todayDate, uuid } from "../lib/ids.js";
 import { audit } from "../lib/audit.js";
 import { buildBillTotalLines, type BillTotalLine } from "../hardware/billTotals.js";
 import * as cards from "./cardService.js";
+import { clubCardChargeLedgerId, syncClubCardCharge } from "./billingService.js";
 
 function dayRange(date = todayDate()) {
   return dateRange(date, date);
@@ -285,7 +286,7 @@ export function gstSummary(ctx: AppContext, from?: string, to?: string) {
 function mopParticularLabel(method: string, account: string) {
   const m = String(method || "").toUpperCase();
   const acc = String(account || "").trim().toUpperCase();
-  if (m === "CASH") return "CASH";
+  if (m === "CASH" || m === "HO CASH") return m;
   if (m === "MEMBER_CARD") return "PREPAID CARD";
   if (m === "CARD" || m === "UPI") {
     // Native slip: "BANK TRANSFER / DINEOUT" (account on same / next line)
@@ -296,6 +297,27 @@ function mopParticularLabel(method: string, account: string) {
 }
 
 /** Tax Summery Small Print — Crystal GST Summery slip + footer. */
+// Older ERP balance edits could leave the booking advance at its original amount.
+// Use the recorded post-cover balance only when the ERP entry identifies this booking.
+const reportedBookingAdvance = `CASE WHEN b.id LIKE 'erp-sync:%' AND b.advance > 0 THEN COALESCE((
+  SELECT balance.new_paid
+  FROM card_ledger recharge
+  JOIN card_ledger cover ON cover.card_id = recharge.card_id
+    AND cover.idempotency_key = 'cover:' || SUBSTR(b.id, LENGTH('erp-sync:') + 1)
+    AND cover.reason = 'Server card cover charge'
+  JOIN card_ledger balance ON balance.card_id = recharge.card_id
+    AND balance.reference_number = cover.reference_number
+    AND balance.reason IN ('Server card balance update', 'Server card cover charge')
+    AND balance.created_at >= cover.created_at
+  WHERE recharge.idempotency_key = 'adv:' || b.id AND cover.created_at >= b.created_at
+    AND NOT EXISTS (
+      SELECT 1 FROM audit_log a
+      WHERE a.entity_type = 'booking' AND a.entity_id = b.id AND a.action = 'ERP_PAYMENT_UPDATE'
+        AND a.created_at >= balance.created_at
+    )
+  ORDER BY balance.created_at DESC, balance.rowid DESC LIMIT 1
+), b.advance) ELSE b.advance END`;
+
 export function gstTaxSummary(
   ctx: AppContext,
   from?: string,
@@ -342,7 +364,7 @@ export function gstTaxSummary(
   const payRows = ctx.db
     .prepare(
       `SELECT p.method AS method,
-              CASE WHEN p.method = 'MEMBER_CARD' THEN '' ELSE COALESCE(p.reference, '') END AS account,
+              CASE WHEN p.method IN ('MEMBER_CARD', 'HO CASH') THEN '' ELSE COALESCE(p.reference, '') END AS account,
               COALESCE(SUM(p.amount), 0) AS amount
        FROM payments p
        JOIN invoices i ON i.id = p.invoice_id
@@ -356,8 +378,8 @@ export function gstTaxSummary(
   const particulars: Array<{ label: string; amount: number }> = [];
   const advanceRows = ctx.db
     .prepare(
-      `SELECT COALESCE(NULLIF(mop, ''), 'CARD / PAYTM') AS mop, COALESCE(SUM(advance), 0) AS amount
-       FROM bookings WHERE created_at BETWEEN ? AND ?
+      `SELECT COALESCE(NULLIF(mop, ''), 'CARD / PAYTM') AS mop, COALESCE(SUM(${reportedBookingAdvance}), 0) AS amount
+       FROM bookings b WHERE created_at BETWEEN ? AND ?
        GROUP BY mop HAVING amount > 0
        ORDER BY mop`,
     )
@@ -577,14 +599,14 @@ export function gstBillWise(
   for (const m of mopRows) {
     const method = String(m.method || "");
     const amt = Number(m.amount) || 0;
-    if (method === "CASH") cash += amt;
+    if (method === "CASH" || method === "HO CASH") cash += amt;
     else if (method === "MEMBER_CARD") prepaid += amt;
     else if (method === "CARD" || method === "UPI") bank += amt;
   }
 
   const advance = ctx.db
     .prepare(
-      `SELECT COALESCE(SUM(advance), 0) AS n FROM bookings WHERE created_at BETWEEN ? AND ?`,
+      `SELECT COALESCE(SUM(${reportedBookingAdvance}), 0) AS n FROM bookings b WHERE created_at BETWEEN ? AND ?`,
     )
     .get(range.from, range.to) as { n: number };
 
@@ -628,6 +650,7 @@ export function settlementReport(
   }
   const mop = filters?.mop && filters.mop !== "Select" ? filters.mop : "";
   if (mop === "CASH") where.push("p.method = 'CASH'");
+  else if (mop === "HO CASH") where.push("p.method = 'HO CASH'");
   else if (mop === "PREPAID CARD") where.push("p.method = 'MEMBER_CARD'");
   else if (mop === "BANK TRANSFER") where.push("p.method IN ('CARD','UPI')");
   if (filters?.billNo?.trim()) {
@@ -673,12 +696,12 @@ export function settlementReport(
     .all(...args) as Array<Record<string, unknown>>;
   const seen = new Set<string>();
   let allowance = 0;
-  const totals = { CASH: 0, CARD: 0, UPI: 0, MEMBER_CARD: 0 };
+  const totals = { CASH: 0, "HO CASH": 0, CARD: 0, UPI: 0, MEMBER_CARD: 0 };
   for (const row of rows) {
     stampClubTable(row);
     const method = String(row.method || "");
     const amount = Number(row.settled) || 0;
-    if (method === "CASH") totals.CASH += amount;
+    if (method === "CASH" || method === "HO CASH") totals[method] += amount;
     else if (method === "MEMBER_CARD") totals.MEMBER_CARD += amount;
     else if (method === "UPI") totals.UPI += amount;
     else totals.CARD += amount;
@@ -695,6 +718,7 @@ export function settlementReport(
     rows,
     totals: [
       { method: "CASH", amount: totals.CASH },
+      { method: "HO CASH", amount: totals["HO CASH"] },
       { method: "CARD", amount: totals.CARD },
       { method: "UPI", amount: totals.UPI },
       { method: "MEMBER_CARD", amount: totals.MEMBER_CARD },
@@ -712,10 +736,11 @@ function settlementRow(ctx: AppContext, paymentId: string) {
               p.member_card_id, p.ledger_id, mc.card_number AS card_number,
               i.id AS invoice_id, i.invoice_number AS bill_no, i.grand_total AS bill_amount,
               i.discount AS allowance, i.status, i.order_id,
+              COALESCE(i.card_id, (SELECT o.card_id FROM orders o WHERE o.id = i.order_id)) AS invoice_card_id,
               COALESCE(NULLIF(t.name, ''), t.code) AS table_no,
               t.code AS table_code,
               ${INVOICE_ORDER_CARD} AS order_card,
-              COALESCE(t.outlet, 'BAR') AS outlet_name,
+              COALESCE((SELECT s.outlet FROM table_sessions s WHERE s.id = i.session_id), t.outlet, 'BAR') AS outlet_name,
               cu.name AS guest,
               (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = i.id) AS paid
        FROM payments p
@@ -767,6 +792,7 @@ export function updateSettlement(
       }
       if (row.method === "MEMBER_CARD") throw new AppError("Prepaid card settlement amount cannot be changed");
       ctx.db.prepare("UPDATE payments SET amount = ? WHERE id = ?").run(amount, paymentId);
+      if (row.outlet_name === "THE BOSS CLUB") syncClubCardCharge(ctx, String(row.order_id), true, String(row.invoice_id));
       audit(ctx, "SETTLEMENT_UPDATE", "payment", paymentId, null, row.amount, amount);
       return settlementRow(ctx, paymentId);
     }).immediate();
@@ -799,6 +825,13 @@ export function updateSettlement(
       throw new AppError("Payment parts must add up to the selected settlement amount");
     }
 
+    const club = row.outlet_name === "THE BOSS CLUB";
+    if (club && lines.some((line) => line.method !== "MEMBER_CARD" &&
+        (line.method !== "CARD" || line.account !== HOOP_BANK_ACCOUNT))) {
+      throw new AppError("Select Prepaid Card or Bank Transfer / HOOP for THE BOSS CLUB");
+    }
+    const orderId = String(row.order_id);
+    const invoiceId = String(row.invoice_id);
     const prepaid = row.method === "MEMBER_CARD";
     if (prepaid && lines.length !== 1) throw new AppError("Prepaid card settlements cannot be split");
     const replacementNumber = lines[0].cardNumber;
@@ -806,7 +839,7 @@ export function updateSettlement(
       replacementNumber === row.card_number ||
       Boolean(replacementNumber && cards.findCardByScan(ctx, replacementNumber)?.id === row.member_card_id)
     );
-    if (prepaid && !sameCard) {
+    if (!club && prepaid && !sameCard) {
       const purchase = ctx.db.prepare(
         `SELECT debit.paid_amount - COALESCE(SUM(credit.paid_amount), 0) AS paid,
                 debit.bonus_amount - COALESCE(SUM(credit.bonus_amount), 0) AS bonus
@@ -835,6 +868,10 @@ export function updateSettlement(
 
     const posted = lines.map(({ cardNumber, ...line }) => {
       if (line.method !== "MEMBER_CARD") return { ...line, cardId: null, ledgerId: null };
+      if (club) {
+        if (!row.invoice_card_id) throw new AppError("The bill has no prepaid card");
+        return { ...line, account: "", cardId: String(row.invoice_card_id), ledgerId: null };
+      }
       if (sameCard) return {
         ...line,
         account: cleanPaymentReference(line.method, String(row.account)) ?? "",
@@ -867,6 +904,16 @@ export function updateSettlement(
         row.voucher_date, paymentId);
       return { id, ...line };
     });
+    if (club) {
+      syncClubCardCharge(ctx, orderId, true, invoiceId);
+      const replaced = [{ ...first, id: paymentId }, ...addedPayments];
+      for (const line of replaced) {
+        if (line.method !== "MEMBER_CARD" || !line.cardId) continue;
+        const ledgerId = clubCardChargeLedgerId(ctx, orderId, String(line.cardId));
+        if (!ledgerId) throw new AppError("The bill's prepaid charge is missing");
+        ctx.db.prepare("UPDATE payments SET ledger_id = ? WHERE id = ?").run(ledgerId, line.id);
+      }
+    }
     audit(ctx, "SETTLEMENT_UPDATE", "payment", paymentId, null, original, { ...first, addedPayments });
     return settlementRow(ctx, paymentId);
   }).immediate();
@@ -883,6 +930,7 @@ export function deleteSettlement(ctx: AppContext, paymentId: string) {
     ctx.db.prepare("DELETE FROM payments WHERE id = ?").run(paymentId);
     const paid = Number(row.paid) - Number(row.amount);
     applyPaidStatus(ctx, String(row.invoice_id), String(row.order_id), Number(row.bill_amount), paid);
+    if (row.outlet_name === "THE BOSS CLUB") syncClubCardCharge(ctx, String(row.order_id), true, String(row.invoice_id));
     audit(ctx, "SETTLEMENT_DELETE", "payment", paymentId, null, row.amount, row.bill_no);
     return { ok: true };
   })();
@@ -1234,7 +1282,7 @@ export function billReport(
     for (const p of pays) {
       const m = String(p.method || "");
       const amt = Number(p.amount) || 0;
-      if (m === "CASH") cash += amt;
+      if (m === "CASH" || m === "HO CASH") cash += amt;
       else if (m === "CARD" || m === "UPI") card += amt;
       else other += amt;
     }
@@ -1275,9 +1323,9 @@ export function cardSettlementReport(ctx: AppContext, from?: string, to?: string
   const rows = ctx.db
     .prepare(
       `WITH seq AS (
-         SELECT id, card_no, guest_name, advance, mop, created_at,
+         SELECT id, card_no, guest_name, ${reportedBookingAdvance} AS advance, mop, created_at,
                 LEAD(created_at) OVER (PARTITION BY card_no ORDER BY created_at, id) AS next_at
-         FROM bookings
+         FROM bookings b
          WHERE card_no != '' AND (? = '' OR card_no = ?)
        )
        SELECT b.id AS booking_id, b.card_no,
@@ -1374,6 +1422,7 @@ export function saveBooking(
     const cardNo = (body.cardNo ?? "").trim();
     const advance = body.advance ?? 0;
     const mop = body.mop?.trim() || "CASH";
+    if (mop.toUpperCase() === "HO CASH") throw new AppError("Select a current payment mode");
     const createdAt = nowIso();
     if (!/^\d{4}$/.test(cardNo)) throw new AppError("Card No must be 4 digits");
     if (!Number.isSafeInteger(advance) || advance === 0) throw new AppError("Enter a non-zero advance amount");

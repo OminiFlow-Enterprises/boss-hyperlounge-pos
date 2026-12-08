@@ -11,10 +11,10 @@ import { SETTLEMENT_PENDING_TRANSFER_MESSAGE } from "../shared/tableTransfer";
 import { itemMatchScore } from "../shared/itemSearch";
 import type { BillDetails, BillLineEdit, PaymentMode } from "../shared/types";
 import { cardNoDigits, cardNoReady, focusNearestFormField, moveSelectOption, stayOnCard } from "./formNav";
-import { BANK_PAYMENT_ACCOUNTS, DEFAULT_BANK_PAYMENT_ACCOUNT } from "../shared/paymentAccounts";
+import { BANK_PAYMENT_ACCOUNTS, DEFAULT_BANK_PAYMENT_ACCOUNT, HOOP_BANK_ACCOUNT } from "../shared/paymentAccounts";
 import { ComplimentaryMasterDialog, type CompAccount } from "./ComplimentaryMaster";
 
-type Table = { id: string; code: string; status: string; customer_name?: string; card_number?: string; running_total?: number; outlet?: string };
+type Table = { id: string; code: string; status: string; customer_name?: string; card_number?: string; running_total?: number; outlet?: string; current_session_id?: string | null; session_opened_at?: string; has_running_order?: boolean };
 
 function shownTableNo(table: { code: string; card_number?: string | null; outlet?: string | null }, outlet?: string) {
   return formatTableNo(table.code, table.card_number, table.outlet || outlet);
@@ -1638,8 +1638,10 @@ export function SettleDialog({
   onDone: () => void;
   onMessage: (m: string) => void;
 }) {
+  const club = outlet === "THE BOSS CLUB";
+  const defaultMode = club ? "MEMBER_CARD" : "CASH";
   const [snap, setSnap] = useState<any>(null);
-  const [method, setMethod] = useState<PaymentMode>("CASH");
+  const [method, setMethod] = useState<PaymentMode>(defaultMode);
   const [amount, setAmount] = useState("");
   const [remark, setRemark] = useState("");
   const [payCard, setPayCard] = useState(cardNoDigits(cardNo));
@@ -1649,7 +1651,7 @@ export function SettleDialog({
   const [cardListOpen, setCardListOpen] = useState(false);
   const [cardPick, setCardPick] = useState(-1);
   const [cardDrop, setCardDrop] = useState({ top: 0, left: 0, width: 280 });
-  const [bankName, setBankName] = useState<string>(DEFAULT_BANK_PAYMENT_ACCOUNT);
+  const [bankName, setBankName] = useState<string>(club ? HOOP_BANK_ACCOUNT : DEFAULT_BANK_PAYMENT_ACCOUNT);
   const [warn, setWarn] = useState("");
   const warnBack = useRef<"amount" | "mode" | "bank" | "card" | "save">("amount");
   const amtRef = useRef<HTMLInputElement>(null);
@@ -1659,7 +1661,7 @@ export function SettleDialog({
   const modeRef = useRef<HTMLSelectElement>(null);
   const saveBtnRef = useRef<HTMLButtonElement>(null);
   const cardDropRef = useRef<HTMLDivElement>(null);
-  const methodRef = useRef<PaymentMode>("CASH");
+  const methodRef = useRef<PaymentMode>(defaultMode);
   const busy = useRef(false);
   const cardListOpenRef = useRef(false);
   const cardPickRef = useRef(-1);
@@ -1701,7 +1703,7 @@ export function SettleDialog({
   function afterMode() {
     const mode = methodRef.current;
     if (mode === "CARD") window.setTimeout(() => bankRef.current?.focus(), 0);
-    else if (mode === "MEMBER_CARD") window.setTimeout(() => {
+    else if (mode === "MEMBER_CARD" && !club) window.setTimeout(() => {
       payCardRef.current?.focus();
       payCardRef.current?.select();
       setCardListOpen(true);
@@ -1730,7 +1732,7 @@ export function SettleDialog({
   const holdExcept = outlet === "THE BOSS CLUB" ? String(snap?.invoice?.order_id || "") : "";
 
   useEffect(() => {
-    if (method !== "MEMBER_CARD") {
+    if (method !== "MEMBER_CARD" || club) {
       setCardListOpen(false);
       return;
     }
@@ -1858,7 +1860,7 @@ export function SettleDialog({
     }
     let cardRaw = payCard.trim();
     if (!cardNoReady(cardRaw)) cardRaw = cardNoDigits(cardRaw);
-    if (method === "MEMBER_CARD" && !cardNoReady(cardRaw)) {
+    if (method === "MEMBER_CARD" && !club && !cardNoReady(cardRaw)) {
       stayOnCard(payCardRef.current);
       return;
     }
@@ -1866,7 +1868,7 @@ export function SettleDialog({
     try {
       let memberCardId: string | undefined;
       let payPaise = paise;
-      if (method === "MEMBER_CARD") {
+      if (method === "MEMBER_CARD" && !club) {
         try {
           const params = new URLSearchParams({ q: cardRaw });
           if (holdExcept) params.set("exceptOrderId", holdExcept);
@@ -1910,7 +1912,7 @@ export function SettleDialog({
       }
       setSnap(result);
       setAmount(rupee(dueOf(result)));
-      chooseMode(PAY_MODES[0].id);
+      chooseMode(defaultMode);
       setBankName(DEFAULT_BANK_PAYMENT_ACCOUNT);
     } catch (e) {
       showWarn(insufficientCard(e), method === "MEMBER_CARD" ? "amount" : "save");
@@ -1973,7 +1975,7 @@ export function SettleDialog({
                 <select ref={modeRef} className="win" tabIndex={2} value={method}
                   onChange={(e) => chooseMode(e.target.value as PaymentMode)}
                   onKeyDown={(e) => moveSelectOption(e, (value) => chooseMode(value as PaymentMode))}>
-                  {PAY_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
+                  {PAY_MODES.filter((mode) => !club || mode.id !== "CASH").map((mode) => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
                 </select>
               </td>
             </tr>
@@ -1985,12 +1987,12 @@ export function SettleDialog({
                   <select ref={bankRef} className="win" aria-label="Bank Name" tabIndex={3} value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
                     onKeyDown={(e) => moveSelectOption(e, setBankName)}>
-                    {BANK_NAMES.map((name) => <option key={name}>{name}</option>)}
+                    {(club ? [HOOP_BANK_ACCOUNT] : BANK_NAMES).map((name) => <option key={name}>{name}</option>)}
                   </select>
                 </td>
               </tr>
             )}
-            {method === "MEMBER_CARD" && (
+            {method === "MEMBER_CARD" && !club && (
               <tr>
                 <td /><td />
                 <td className="lbl">Card No. :</td>
@@ -2648,7 +2650,7 @@ type XferItem = {
 
 export function ItemTransferDialog({
   tables,
-  runningTables,
+  businessDayStartMs,
   outlet,
   currentTableId,
   onClose,
@@ -2656,15 +2658,19 @@ export function ItemTransferDialog({
   onMessage,
 }: {
   tables: Table[];
-  runningTables: Table[];
+  businessDayStartMs: number;
   outlet: string;
   currentTableId: string;
   onClose: () => void;
   onDone: (fromCode: string, to: Table, sourceClosed: boolean) => void;
   onMessage: (m: string) => void;
 }) {
-  const eligibleSources = runningTables.filter((t) => (t.outlet || "BAR") === outlet
+  const outletTables = tables.filter((t) => (t.outlet || "BAR") === outlet);
+  const eligibleSources = outletTables.filter((t) => t.current_session_id
     && (t.status === "OCCUPIED" || t.status === "BILL_REQUESTED"));
+  const suggestions = eligibleSources.filter((t) => t.session_opened_at
+    && Date.parse(t.session_opened_at) >= businessDayStartMs
+    && (t.has_running_order ?? Number(t.running_total) > 0));
   const [fromCode, setFromCode] = useState(() => {
     const current = eligibleSources.find((t) => t.id === currentTableId);
     return current ? shownTableNo(current, outlet) : "";
@@ -2679,17 +2685,21 @@ export function ItemTransferDialog({
   const reasonRef = useRef<HTMLInputElement>(null);
   const xferRef = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
-  const outletTables = tables.filter((t) => (t.outlet || "BAR") === outlet);
   const destinations = outletTables.filter((t) =>
     t.status === "AVAILABLE" || eligibleSources.includes(t),
   );
 
   function findTable(candidates: Table[], code: string) {
-    const raw = code.trim().toLowerCase();
+    const entered = code.trim();
+    const raw = entered.toLowerCase();
     if (!raw) return undefined;
+    const exactLabels = candidates.filter((t) => shownTableNo(t, outlet) === entered);
+    if (exactLabels.length === 1) return exactLabels[0];
+    if (exactLabels.length > 1) return undefined;
     const matchesByCode = candidates.filter((t) => t.code.toLowerCase() === raw);
-    const exact = candidates.find((t) => shownTableNo(t, outlet).toLowerCase() === raw && t.code.toLowerCase() !== raw)
-      ?? (matchesByCode.length === 1 ? matchesByCode[0] : undefined);
+    const matchesByLabel = candidates.filter((t) => shownTableNo(t, outlet).toLowerCase() === raw);
+    const exact = matchesByLabel.length === 1 ? matchesByLabel[0]
+      : matchesByCode.length === 1 ? matchesByCode[0] : undefined;
     if (exact || !/^\d+$/.test(raw)) return exact;
     const normalized = raw.replace(/^0+(?=\d)/, "");
     const matches = candidates.filter((t) => t.code.replace(/^0+(?=\d)/, "") === normalized);
@@ -2837,26 +2847,28 @@ export function ItemTransferDialog({
               ref={fromRef}
               className="win green"
               list="item-xfer-from"
+              autoComplete="off"
               value={fromCode}
               onChange={(e) => setFromCode(e.target.value)}
               onKeyDown={onEnter(() => { if (acceptCurrent()) toRef.current?.focus(); })}
             />
             <datalist id="item-xfer-from">
-              {eligibleSources.map((t) => <option key={t.id} value={t.code} label={shownTableNo(t, outlet)} />)}
+              {suggestions.map((t) => <option key={t.id} value={shownTableNo(t, outlet)} />)}
             </datalist>
             <span>New Table No :</span>
             <input
               ref={toRef}
               className="win"
               list="item-xfer-to"
+              autoComplete="off"
               value={toCode}
               onChange={(e) => setToCode(e.target.value)}
               onKeyDown={onEnter(() => reasonRef.current?.focus())}
             />
             <datalist id="item-xfer-to">
-              {eligibleSources
+              {suggestions
                 .filter((t) => t.id !== sourceId)
-                .map((t) => <option key={t.id} value={t.code} label={shownTableNo(t, outlet)} />)}
+                .map((t) => <option key={t.id} value={shownTableNo(t, outlet)} />)}
             </datalist>
           </div>
           <div className="xfer-row">
@@ -2888,6 +2900,9 @@ export function ItemTransferDialog({
             </tr>
           </thead>
           <tbody>
+            {sourceId && loadedItems?.tableId === sourceId && rows.length === 0 && (
+              <tr><td colSpan={6}>No items to transfer from this table.</td></tr>
+            )}
             {rows.map((r, i) => (
               <tr
                 key={r.id}

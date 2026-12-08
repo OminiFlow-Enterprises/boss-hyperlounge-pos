@@ -16,7 +16,7 @@ import {
 import { saveBooking } from "../src/server/services/reportService.js";
 import { businessDayStart } from "../src/server/lib/ids.js";
 import { InsufficientBalanceError } from "../src/server/lib/errors.js";
-import { createTestApp } from "./helpers.js";
+import { createTestApp, provisionTestCard } from "./helpers.js";
 
 describe("member cards", () => {
   it("finds a previously issued HL-prefixed card using the four-digit POS input", () => {
@@ -185,6 +185,7 @@ describe("member cards", () => {
   it("credits advance booking onto the card so billing can show the balance", () => {
     const { ctx } = createTestApp();
     const cashier = ctx("cashier");
+    provisionTestCard(cashier, "1001");
     const saved = saveBooking(cashier, {
       guestName: "Aman",
       mobile: "9876500001",
@@ -201,6 +202,7 @@ describe("member cards", () => {
   it("credits a bank-transfer advance under the guest name and bank", () => {
     const { ctx, db } = createTestApp();
     const cashier = ctx("cashier");
+    provisionTestCard(cashier, "4401");
     const saved = saveBooking(cashier, {
       guestName: "Ravi",
       cardNo: "4401",

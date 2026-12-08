@@ -3,6 +3,14 @@ import { seedFresh } from "../src/server/db/seed.js";
 import { createHardware } from "../src/server/hardware/index.js";
 import type { AppContext } from "../src/server/lib/context.js";
 import type { Actor, StaffRole } from "../src/shared/types.js";
+import { issueCard } from "../src/server/services/cardService.js";
+
+export function provisionTestCard(ctx: AppContext, cardNumber: string) {
+  return issueCard(ctx, {
+    cardNumber, cardTypeCode: "REGULAR",
+    customer: { name: "Guest", mobile: `card-${cardNumber}` },
+  });
+}
 
 export function createApiClient(port: number) {
   let cookie = "";

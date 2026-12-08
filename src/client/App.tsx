@@ -1680,20 +1680,10 @@ function BillingScreen({ tables, products, outlet, onRefresh, onCatalog, onInvoi
     }
   }
 
-  async function settleClubBill(invoiceId: string) {
-    await api.post(`/api/invoices/${invoiceId}/settle-club`, {});
-    onMessage("Settled");
-    onRefresh();
-  }
-
   async function openSettleForTable(t: Table) {
     try {
       const snap = await api.get<any>(`/api/tables/${t.id}/invoice`);
       setPickOpen(null);
-      if ((t.outlet || deptOutlet(dept)) === "THE BOSS CLUB") {
-        await settleClubBill(String(snap.invoice.id));
-        return;
-      }
       setSettleInv({ invoiceId: snap.invoice.id, table: t });
     } catch (e) {
       onMessage(e instanceof Error ? e.message : "No bill to settle");
@@ -2552,8 +2542,7 @@ function BillingScreen({ tables, products, outlet, onRefresh, onCatalog, onInvoi
       {itemXferOpen && (
         <ItemTransferDialog
           tables={tables}
-          runningTables={tables.filter((t) => isCurrentSidebarTable(t)
-            && (t.has_running_order ?? Number(t.running_total) > 0))}
+          businessDayStartMs={sidebarDayStart}
           outlet={deptOutlet(dept)}
           currentTableId={tableId || sidebarTableId}
           onClose={() => setItemXferOpen(false)}
@@ -2605,12 +2594,6 @@ function BillingScreen({ tables, products, outlet, onRefresh, onCatalog, onInvoi
             setTableId("");
             setTableCode("");
             onRefresh();
-            if ((table.outlet || deptOutlet(dept)) === "THE BOSS CLUB") {
-              void settleClubBill(String(inv.id)).catch((e) => {
-                onMessage(e instanceof Error ? e.message : "Could not settle");
-              });
-              return;
-            }
             setSettleInv({ invoiceId: String(inv.id), table });
           }}
           onMessage={onMessage}
@@ -2620,7 +2603,7 @@ function BillingScreen({ tables, products, outlet, onRefresh, onCatalog, onInvoi
         <SettleDialog
           invoiceId={settleInv.invoiceId}
           table={settleInv.table}
-          outlet={deptOutlet(dept)}
+          outlet={settleInv.table.outlet || deptOutlet(dept)}
           cardNo={clubMode ? clubCard : checkCard}
           onClose={() => setSettleInv(null)}
           onDone={() => {
@@ -2762,74 +2745,6 @@ function BalanceScreen() {
           <p><b>{formatINR(data.balances.usable)}</b></p>
         </div>
       )}
-    </div>
-  );
-}
-
-function CardsScreen() {
-  const [cards, setCards] = useState<Card[]>([]);
-  const [form, setForm] = useState({ name: "", mobile: "", cardNumber: "", cardUid: "", cardTypeCode: "MEMBER" });
-  const cardNoRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { api.get<Card[]>("/api/cards").then(setCards); }, []);
-  return (
-    <div className="grid two">
-      <div>
-        <input className="win" placeholder="Member name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <input className="win" placeholder="Mobile" value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} style={{ marginTop: 6 }} />
-        <input ref={cardNoRef} className="win" data-num="card" inputMode="numeric" maxLength={4} placeholder="Card number" value={form.cardNumber} onChange={(e) => setForm({ ...form, cardNumber: cardNoDigits(e.target.value) })} onBlur={() => { if (form.cardNumber && !cardNoReady(form.cardNumber)) stayOnCard(cardNoRef.current); }} style={{ marginTop: 6 }} />
-        <input className="win" placeholder="RFID UID" value={form.cardUid} onChange={(e) => setForm({ ...form, cardUid: e.target.value })} style={{ marginTop: 6 }} />
-        <select className="win" value={form.cardTypeCode} onChange={(e) => setForm({ ...form, cardTypeCode: e.target.value })} style={{ marginTop: 6 }}>
-          <option value="REGULAR">Regular</option><option value="MEMBER">Member</option><option>VIP</option><option value="CORPORATE">Corporate</option>
-        </select>
-        <button className="fn wide" style={{ marginTop: 8 }} onClick={async () => {
-          if (!cardNoReady(form.cardNumber)) { stayOnCard(cardNoRef.current); return; }
-          await api.post("/api/cards/issue", { customer: { name: form.name, mobile: form.mobile }, cardNumber: form.cardNumber, cardUid: form.cardUid || undefined, cardTypeCode: form.cardTypeCode });
-          setCards(await api.get("/api/cards"));
-        }}>Issue + Activate</button>
-      </div>
-      <table className="data">
-        <thead><tr><th>Card</th><th>Member</th><th>Balance</th><th>Status</th><th /></tr></thead>
-        <tbody>
-          {cards.map((c) => (
-            <tr key={c.id}>
-              <td>{c.card_number}</td><td>{c.customer_name}</td>
-              <td>{formatINR(c.paid_balance + c.bonus_balance)}</td><td>{formatUiLabel(c.status)}</td>
-              <td>
-                <button className="fn" onClick={() => api.post(`/api/cards/${c.id}/block`, { reason: "Lost" }).then(async () => setCards(await api.get("/api/cards")))}>Block</button>
-                <button className="fn" onClick={() => api.post(`/api/cards/${c.id}/unblock`, { reason: "Customer request" }).then(async () => setCards(await api.get("/api/cards")))}>Unblock</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function SwapScreen() {
-  const [oldCard, setOldCard] = useState<Card | null>(null);
-  const [number, setNumber] = useState("");
-  const [reason, setReason] = useState("Damaged");
-  const [out, setOut] = useState("");
-  const numberRef = useRef<HTMLInputElement>(null);
-  return (
-    <div>
-      <CardSearch onPick={setOldCard} />
-      {oldCard && (
-        <>
-          <p>Old {oldCard.card_number} · {formatINR(oldCard.paid_balance + oldCard.bonus_balance)}</p>
-          <input ref={numberRef} className="win" data-num="card" inputMode="numeric" maxLength={4} placeholder="New card number" value={number} onChange={(e) => setNumber(cardNoDigits(e.target.value))} onBlur={() => { if (number && !cardNoReady(number)) stayOnCard(numberRef.current); }} />
-          <select className="win" value={reason} onChange={(e) => setReason(e.target.value)} style={{ marginTop: 6 }}>
-            <option>Damaged</option><option>Lost</option><option>Customer request</option>
-          </select>
-          <button className="fn wide" style={{ marginTop: 8 }} onClick={async () => {
-            if (!cardNoReady(number)) { stayOnCard(numberRef.current); return; }
-            const r = await api.post<any>("/api/cards/swap", { oldCardId: oldCard.id, newCardNumber: number, reason });
-            setOut(`Transferred ${formatINR(r.transferred.usable)} to ${r.newCard.card_number}`);
-          }}>Swap</button>
-        </>
-      )}
-      {out && <p className="ok">{out}</p>}
     </div>
   );
 }

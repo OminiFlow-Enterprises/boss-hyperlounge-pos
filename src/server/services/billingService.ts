@@ -1,7 +1,7 @@
 import { isAdvanceOutlet } from "../../shared/userRights.js";
 import { billDateTime } from "../../shared/businessDate.js";
 import { assertPermission } from "../../shared/permissions.js";
-import { cleanPaymentReference } from "../../shared/paymentAccounts.js";
+import { cleanPaymentReference, HOOP_BANK_ACCOUNT } from "../../shared/paymentAccounts.js";
 import { billLineTaxes, formatINR } from "../../shared/money.js";
 import { AppError, InsufficientBalanceError } from "../lib/errors.js";
 import { audit, enqueueSync } from "../lib/audit.js";
@@ -573,13 +573,13 @@ function clubChargeRef(orderId: string) {
 function clubBillNet(ctx: AppContext, orderId: string) {
   const inv = ctx.db
     .prepare(
-      `SELECT discount, service_charge_pct, service_charge_mode, other_charges, complimentary_account_id, bill_details
+      `SELECT id, discount, service_charge_pct, service_charge_mode, other_charges, complimentary_account_id, bill_details
          FROM invoices
         WHERE order_id = ? AND status IN ('UNPAID','PARTIAL')
         ORDER BY created_at DESC LIMIT 1`,
     )
     .get(orderId) as
-    | { discount: number; service_charge_pct: number; service_charge_mode: string; other_charges: number; complimentary_account_id: string | null; bill_details: string | null }
+    | { id: string; discount: number; service_charge_pct: number; service_charge_mode: string; other_charges: number; complimentary_account_id: string | null; bill_details: string | null }
     | undefined;
   if (inv?.complimentary_account_id) return 0;
   let details: Partial<BillDetails> = {};
@@ -599,10 +599,21 @@ function clubBillNet(ctx: AppContext, orderId: string) {
           }
         : {},
     );
-    return Math.max(0, bill.grandTotal);
+    return Math.max(0, bill.grandTotal - (inv ? clubNonCardPayments(ctx, inv.id) : 0));
   } catch {
     return 0;
   }
+}
+
+function clubNonCardPayments(ctx: AppContext, invoiceId: string) {
+  return ctx.db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE invoice_id = ? AND method <> 'MEMBER_CARD'")
+    .pluck().get(invoiceId) as number;
+}
+
+export function clubCardChargeLedgerId(ctx: AppContext, orderId: string, cardId: string) {
+  return ctx.db.prepare(
+    "SELECT id FROM card_ledger WHERE reference_number = ? AND card_id = ? AND direction = 'DEBIT' ORDER BY rowid DESC LIMIT 1",
+  ).pluck().get(clubChargeRef(orderId), cardId) as string | undefined;
 }
 
 function clubChargeSoFar(ctx: AppContext, orderId: string) {
@@ -621,7 +632,7 @@ function clubChargeSoFar(ctx: AppContext, orderId: string) {
  * when the bill gets smaller. Punch, item edit, and cancel all call this.
  * `force` charges even before the KOT id is stored (Print KOT itself).
  */
-export function syncClubCardCharge(ctx: AppContext, orderId: string, force = false) {
+export function syncClubCardCharge(ctx: AppContext, orderId: string, force = false, invoiceId?: string) {
   const order = ctx.db
     .prepare(
       `SELECT o.id, o.card_id, o.status, COALESCE(s.outlet, t.outlet, 'BAR') AS outlet
@@ -632,7 +643,7 @@ export function syncClubCardCharge(ctx: AppContext, orderId: string, force = fal
     )
     .get(orderId) as { id: string; card_id: string | null; status: string; outlet: string } | undefined;
   if (!order || order.outlet !== "THE BOSS CLUB" || !order.card_id) return;
-  if (order.status === "PAID" || order.status === "CANCELLED") return;
+  if (order.status === "CANCELLED" || (order.status === "PAID" && !invoiceId)) return;
   assertOrderCardUsable(ctx, orderId);
   const held = clubChargeSoFar(ctx, orderId);
   const already = held.paid + held.bonus;
@@ -642,7 +653,12 @@ export function syncClubCardCharge(ctx: AppContext, orderId: string, force = fal
       .get(orderId);
     if (!sent) return;
   }
-  const target = clubBillNet(ctx, orderId);
+  const invoiceTotal = invoiceId
+    ? ctx.db.prepare("SELECT grand_total FROM invoices WHERE id = ? AND order_id = ?").pluck().get(invoiceId, orderId) as number | undefined
+    : undefined;
+  const target = invoiceId && invoiceTotal !== undefined
+    ? Math.max(0, invoiceTotal - clubNonCardPayments(ctx, invoiceId))
+    : clubBillNet(ctx, orderId);
   const delta = target - already;
   if (delta === 0) return;
   const card = getCard(ctx, order.card_id);
@@ -781,28 +797,31 @@ export function settleInvoice(
           WHERE i.id = ?`,
       )
       .get(invoice.id) as { outlet: string };
-    if (place.outlet === "THE BOSS CLUB" && lines.some((line) => line.method !== "MEMBER_CARD")) {
-      throw new AppError("THE BOSS CLUB settles from the card");
+    const club = place.outlet === "THE BOSS CLUB";
+    const clubCardId = club ? invoice.card_id ?? (ctx.db.prepare("SELECT card_id FROM orders WHERE id = ?")
+      .pluck().get(invoice.order_id) as string | null) : null;
+    if (club && lines.some((line) => line.method !== "MEMBER_CARD" &&
+        (line.method !== "CARD" || line.reference !== HOOP_BANK_ACCOUNT))) {
+      throw new AppError("Select Prepaid Card or Bank Transfer / HOOP for THE BOSS CLUB");
+    }
+    if (club && lines.reduce((total, line) => total + line.amount, 0) > snap.due) {
+      throw new AppError("Payment exceeds the amount due");
     }
 
     let paid = snap.paid;
     const created = [];
     for (const line of lines) {
-      if (line.amount <= 0) throw new AppError("Payment amount must be positive");
+      if (!Number.isSafeInteger(line.amount) || line.amount <= 0) throw new AppError("Payment amount must be positive");
+      if (line.method === "HO CASH") throw new AppError("Select a current payment mode");
       let ledgerId: string | null = null;
       if (line.method === "MEMBER_CARD") {
-        const cardId = line.memberCardId ?? invoice.card_id;
+        const cardId = line.memberCardId ?? clubCardId ?? invoice.card_id;
         if (!cardId) throw new AppError("Member card is required for card payment");
         assertUsable(getCard(ctx, cardId));
-        if (place.outlet === "THE BOSS CLUB") {
-          const held = ctx.db
-            .prepare(
-              `SELECT id FROM card_ledger
-                WHERE reference_number = ? AND card_id = ?
-                ORDER BY created_at DESC LIMIT 1`,
-            )
-            .get(clubChargeRef(invoice.order_id), cardId) as { id: string } | undefined;
-          ledgerId = held?.id ?? null;
+        if (club) {
+          if (cardId !== clubCardId) throw new AppError("Use the prepaid card on this bill");
+          ledgerId = clubCardChargeLedgerId(ctx, invoice.order_id, cardId) ?? null;
+          if (!ledgerId) throw new AppError("The bill's prepaid charge is missing");
         } else {
           const spend = cardSpendable(ctx, cardId);
           if (line.amount > spend.available) throw new InsufficientBalanceError(line.amount, spend.available);
@@ -832,7 +851,7 @@ export function settleInvoice(
           invoice.id,
           line.method,
           line.amount,
-          line.memberCardId ?? invoice.card_id ?? null,
+          club && line.method !== "MEMBER_CARD" ? null : line.memberCardId ?? clubCardId ?? invoice.card_id ?? null,
           ledgerId,
           account,
           nextSequence(ctx.db, "settlement_receipt", 32901),
@@ -844,6 +863,8 @@ export function settleInvoice(
       created.push(paymentId);
       if (line.method === "CASH") void ctx.hardware.drawer.open();
     }
+
+    if (club) syncClubCardCharge(ctx, invoice.order_id, true, invoice.id);
 
     if (paid < invoice.grand_total) {
       ctx.db.prepare("UPDATE invoices SET status = 'PARTIAL' WHERE id = ?").run(invoice.id);

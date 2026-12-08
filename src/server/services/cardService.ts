@@ -175,6 +175,7 @@ export function cardRechargeFee(ctx: AppContext, cardId: string, now = new Date(
 
 function mopToMode(mop?: string): PaymentMode {
   const m = (mop || "").trim().toUpperCase();
+  if (m === "HO CASH") return "HO CASH";
   if (m === "UPI" || m.startsWith("UPI/") || m.startsWith("UPI ")) return "UPI";
   if (m === "CARD" || m.startsWith("CARD/") || m.startsWith("CARD /") || m.startsWith("BANK TRANSFER")) return "CARD";
   return "CASH";
@@ -223,25 +224,13 @@ export function ensureCardAndCreditAdvance(
 ) {
   const cardNumber = input.cardNumber.trim();
   if (!cardNumber) throw new AppError("Card number is required");
-  let card = findCardByScan(ctx, cardNumber);
-  if (!card) {
-    const mobile = (input.mobile || "").trim() || `card-${cardNumber}`;
-    const name = (input.guestName || "").trim() || "Guest";
-    try {
-      card = issueCard(ctx, {
-        customer: { name, mobile },
-        cardNumber,
-        cardTypeCode: "REGULAR",
-      });
-    } catch (err) {
-      if (err instanceof AppError && /already issued/i.test(err.message)) {
-        card = findCardByScan(ctx, cardNumber);
-      }
-      if (!card) throw err;
-    }
-  }
-  assertUsable(card);
   const guest = (input.guestName || "").trim();
+  const card = findCardByScan(ctx, cardNumber) ?? issueCard(ctx, {
+    customer: { name: guest || "Guest", mobile: input.mobile?.trim() || `card-${cardNumber}` },
+    cardNumber,
+    cardTypeCode: "REGULAR",
+  });
+  assertUsable(card);
   if (guest && card.customer_id) {
     ctx.db.prepare("UPDATE customers SET name = ? WHERE id = ?").run(guest, card.customer_id);
   }
@@ -547,7 +536,7 @@ export function rechargeCard(
     });
   }
 
-  if (input.paymentMode === "CASH") {
+  if (input.paymentMode === "CASH" || input.paymentMode === "HO CASH") {
     void ctx.hardware.drawer.open();
   }
 
@@ -770,21 +759,6 @@ export function checkBalance(ctx: AppContext, query: string, exact = false) {
   // Order punch must match the typed card number. Balance check may still use a partial match.
   if (!card && !exact) {
     card = searchCards(ctx, q)[0] ?? null;
-  }
-  if (!card) {
-    const booking = ctx.db
-      .prepare("SELECT * FROM bookings WHERE card_no = ? ORDER BY created_at DESC LIMIT 1")
-      .get(q) as { id: string; card_no: string; guest_name: string; mobile: string; advance: number; mop: string } | undefined;
-    if (booking && booking.advance > 0) {
-      card = ensureCardAndCreditAdvance(ctx, {
-        cardNumber: booking.card_no,
-        guestName: booking.guest_name,
-        mobile: booking.mobile,
-        amount: booking.advance,
-        paymentMode: booking.mop,
-        idempotencyKey: `adv:${booking.id}`,
-      });
-    }
   }
   if (!card) throw new AppError("Card not found", 404, "CARD_NOT_FOUND");
   assertUsable(card);

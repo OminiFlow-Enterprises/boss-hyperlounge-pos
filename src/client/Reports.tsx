@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { api } from "./api";
 import { parseRupeesInput, rupeesToPaise } from "../shared/money";
 import { billDateParts, businessDate, businessDateRange } from "../shared/businessDate";
-import { BANK_PAYMENT_ACCOUNTS, cleanPaymentReference, DEFAULT_BANK_PAYMENT_ACCOUNT } from "../shared/paymentAccounts";
+import { BANK_PAYMENT_ACCOUNTS, cleanPaymentReference, DEFAULT_BANK_PAYMENT_ACCOUNT, HOOP_BANK_ACCOUNT } from "../shared/paymentAccounts";
 import type { NavView } from "../shared/types";
 import { AlertBox, CapBtns, ConfirmAsk, PrepareBillDialog, SettleDialog } from "./BillDialogs";
 import { cardNoDigits, cardNoReady, moveSelectOption, selectByFirstLetter, stayOnCard } from "./formNav";
@@ -356,7 +356,7 @@ function cashParticularRupees(particulars: Array<{ label?: string; amount?: numb
   let paise = 0;
   for (const p of particulars) {
     const label = String(p.label || "").toUpperCase().replace(/\s+/g, "");
-    if (label === "CASH") paise += Number(p.amount) || 0;
+    if (label === "CASH" || label === "HOCASH") paise += Number(p.amount) || 0;
   }
   return paise / 100;
 }
@@ -1334,7 +1334,7 @@ function SettlementUpdateDialog({
 
   function applyRow(next: any) {
     const label = modeLabel(next.method);
-    const bank = label === "BANK TRANSFER" && BANK_ACCOUNTS.includes(next.account) ? next.account : DEFAULT_BANK_PAYMENT_ACCOUNT;
+    const bank = next.outlet_name === "THE BOSS CLUB" ? HOOP_BANK_ACCOUNT : label === "BANK TRANSFER" && BANK_ACCOUNTS.includes(next.account) ? next.account : DEFAULT_BANK_PAYMENT_ACCOUNT;
     setRow(next);
     setMode(label);
     setAmount(rupees(next.amount));
@@ -1355,7 +1355,7 @@ function SettlementUpdateDialog({
   }, [paymentId]);
 
   useEffect(() => {
-    if (mode !== "PREPAID CARD") return;
+    if (mode !== "PREPAID CARD" || row?.outlet_name === "THE BOSS CLUB") return;
     const request = new AbortController();
     setTodayCards([]);
     setCardListStatus("Loading cards…");
@@ -1367,7 +1367,7 @@ function SettlementUpdateDialog({
       if (!request.signal.aborted) setCardListStatus("Could not load cards");
     });
     return () => request.abort();
-  }, [mode, paymentId]);
+  }, [mode, paymentId, row?.outlet_name]);
 
   useLayoutEffect(() => {
     amtRef.current?.focus();
@@ -1376,6 +1376,7 @@ function SettlementUpdateDialog({
 
   const remaining = (row?.amount ?? 0) - parts.reduce((sum, part) => sum + part.amount, 0);
   const remainingAfterAmount = Math.max(0, remaining - rupeesToPaise(Number(amount) || 0));
+  const club = row?.outlet_name === "THE BOSS CLUB";
   const prepaid = row?.method === "MEMBER_CARD";
   const originalCard = prepaid ? row.card_number : "";
   const stagedOnCard = (number: string) =>
@@ -1415,14 +1416,14 @@ function SettlementUpdateDialog({
     const original = { method: row.method, amount: row.amount, account: row.account, remark: row.remark, ledger_id: row.ledger_id };
     const cardPayment = mode === "PREPAID CARD";
     try {
-      const number = cardPayment ? await validateCard(paise) : undefined;
+      const number = cardPayment && !club ? await validateCard(paise) : undefined;
       const account = mode === "BANK TRANSFER" ? bankName : mode === "CASH" ? "Cash." : row.account;
       const lines = [...parts, { method: mode, amount: paise, account, remark, cardNumber: number }];
       if (paise < remaining) {
         setParts(lines);
         setAmount(rupees(remaining - paise));
-        setMode(REPORT_PAY_MODES[0]);
-        setBankName(DEFAULT_BANK_PAYMENT_ACCOUNT);
+        setMode(club ? "BANK TRANSFER" : REPORT_PAY_MODES[0]);
+        setBankName(club ? HOOP_BANK_ACCOUNT : DEFAULT_BANK_PAYMENT_ACCOUNT);
         setCardNumber("");
         setCardBalance(null);
         setRemark(row.remark || "");
@@ -1432,7 +1433,7 @@ function SettlementUpdateDialog({
       onChanged();
       onClose();
     } catch (e) {
-      showWarn(e instanceof Error ? e.message : "Could not update settlement", cardPayment ? "card" : "save");
+      showWarn(e instanceof Error ? e.message : "Could not update settlement", cardPayment && !club ? "card" : "save");
     } finally {
       busy.current = false;
     }
@@ -1463,7 +1464,7 @@ function SettlementUpdateDialog({
         e.preventDefault();
         e.stopImmediatePropagation();
         if (mode === "BANK TRANSFER") bankRef.current?.focus();
-        else if (mode === "PREPAID CARD") focusField("card");
+        else if (mode === "PREPAID CARD" && !club) focusField("card");
         else updateRef.current?.focus();
       } else if (active === cardRef.current) {
         e.preventDefault();
@@ -1527,11 +1528,11 @@ function SettlementUpdateDialog({
               <td>
                 <select ref={modeRef} className="win" tabIndex={2} value={mode}
                   onChange={(e) => setMode(e.target.value)} onKeyDown={(e) => moveSelectOption(e, setMode)}>
-                  {REPORT_PAY_MODES.map((choice) => <option key={choice} value={choice}>{formatUiLabel(choice)}</option>)}
+                  {REPORT_PAY_MODES.filter((choice) => !club || choice !== "CASH").map((choice) => <option key={choice} value={choice}>{formatUiLabel(choice)}</option>)}
                 </select>
               </td>
             </tr>
-            {mode === "PREPAID CARD" && (
+            {mode === "PREPAID CARD" && !club && (
               <tr>
                 <td className="lbl">Card No. :</td>
                 <td className="su-card-cell">
@@ -1565,7 +1566,7 @@ function SettlementUpdateDialog({
                   <select ref={bankRef} className="win" aria-label="Bank Name" tabIndex={3} value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
                     onKeyDown={(e) => moveSelectOption(e, setBankName)}>
-                    {BANK_ACCOUNTS.map((name) => <option key={name}>{name}</option>)}
+                    {(club ? [HOOP_BANK_ACCOUNT] : BANK_ACCOUNTS).map((name) => <option key={name}>{name}</option>)}
                   </select>
                 </td>
               </tr>
@@ -1718,7 +1719,7 @@ export function SettlementReport({ outlet, advance, operator, onExit }: { outlet
 
   const tot = (m: string) => data.totals.find((t) => t.method === m)?.amount || 0;
   const bank = tot("CARD") + tot("UPI");
-  const grand = tot("CASH") + bank + tot("MEMBER_CARD");
+  const grand = tot("CASH") + tot("HO CASH") + bank + tot("MEMBER_CARD");
 
   return (
     <div className="set-page">
@@ -1815,6 +1816,7 @@ export function SettlementReport({ outlet, advance, operator, onExit }: { outlet
       </div>
       <div className="set-totals">
         <label>Total Cash : <input className="win" readOnly value={rupees(tot("CASH"))} /></label>
+        {tot("HO CASH") !== 0 && <label>Total HO CASH <input className="win" readOnly value={rupees(tot("HO CASH"))} /></label>}
         <label>Cheque/D.D. : <input className="win" readOnly value="0.00" /></label>
         <label>Credit Card : <input className="win" readOnly value="0.00" /></label>
         <label>B.T.C. : <input className="win" readOnly value="0.00" /></label>
@@ -1947,7 +1949,7 @@ export function AdvanceBooking({ onExit }: { onExit: () => void }) {
   const guestRef = useRef<HTMLInputElement>(null);
   const cardRef = useRef<HTMLInputElement>(null);
   const advanceRef = useRef<HTMLInputElement>(null);
-  const mopRef = useRef<HTMLInputElement>(null);
+  const mopRef = useRef<HTMLSelectElement>(null);
   const bankRef = useRef<HTMLSelectElement>(null);
   const saveRef = useRef<HTMLButtonElement>(null);
   const saving = useRef(false);
@@ -2081,7 +2083,7 @@ export function AdvanceBooking({ onExit }: { onExit: () => void }) {
     if (mopValueRef.current === "BANK TRANSFER" && !bankValueRef.current) {
       return fail("Select bank name", bankRef.current);
     }
-    const mop = mopValueRef.current === "BANK TRANSFER" ? `BANK TRANSFER / ${bankValueRef.current}` : "CASH";
+    const mop = mopValueRef.current === "BANK TRANSFER" ? `BANK TRANSFER / ${bankValueRef.current}` : mopValueRef.current;
     saving.current = true;
     try {
       const amt = formatAdvance();
@@ -2170,7 +2172,9 @@ export function AdvanceBooking({ onExit }: { onExit: () => void }) {
         <label>Guest Name <input ref={guestRef} className="win green" tabIndex={1} autoFocus value={form.guestName} onChange={(e) => setForm({ ...form, guestName: e.target.value })} onKeyDown={onEnter(checkGuest, () => cardRef.current?.focus())} /></label>
         <label>Card No <input ref={cardRef} className="win green" data-num="card" tabIndex={2} inputMode="numeric" maxLength={4} value={form.cardNo} onChange={(e) => setForm({ ...form, cardNo: cardNoDigits(e.target.value) })} onBlur={() => { if (form.cardNo && !cardNoReady(form.cardNo)) stayOnCard(cardRef.current); }} onKeyDown={onEnter(checkCard, () => advanceRef.current?.focus())} /></label>
         <label>Advance (+ / −) <input ref={advanceRef} className="win" tabIndex={3} inputMode="decimal" value={form.advance} onChange={(e) => setAdvance(e.target.value)} onFocus={(e) => e.target.select()} onBlur={() => setForm((f) => ({ ...f, advance: formatAdvance(f.advance) }))} onKeyDown={onEnter(() => { const okAmt = checkAdvance(); if (okAmt) setForm((f) => ({ ...f, advance: formatAdvance(f.advance) })); return okAmt; }, () => mopRef.current?.focus())} /></label>
-        <label>MOP <span className="st-drop"><input ref={mopRef} className="win" readOnly tabIndex={4} data-cycle="1" value={formatUiLabel(form.mop)} /><span className="st-drop-btn" aria-hidden="true" /></span></label>
+        <label>MOP <select ref={mopRef} className="win" tabIndex={4} value={form.mop} onChange={(e) => chooseMop(e.target.value)}>
+          {ADVANCE_MOPS.map((mode) => <option key={mode}>{mode}</option>)}
+        </select></label>
         {form.mop === "BANK TRANSFER" && (
           <label>Bank Name <select ref={bankRef} className="win" tabIndex={5} value={bankName}
             onChange={(e) => chooseBank(e.target.value)}

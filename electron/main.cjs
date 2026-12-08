@@ -128,6 +128,27 @@ function waitForServer(port, child) {
   });
 }
 
+let serverStopping = false;
+
+function runManagedServer(port, dbDir) {
+  const child = startServer(port, dbDir);
+  server = child;
+  const ready = waitForServer(port, child);
+  child.once("exit", (code, signal) => {
+    log(`SERVER exited code=${code} signal=${signal}`);
+    if (serverStopping || server !== child) return;
+    // Recover on the same port so connected tills can resume polling.
+    void ready.then(() => {
+      setTimeout(() => {
+        if (serverStopping || server !== child) return;
+        log(`SERVER restarting on port ${port}`);
+        void runManagedServer(port, dbDir).catch((error) => log(`SERVER restart failed: ${error.message}`));
+      }, 2000);
+    }, () => {});
+  });
+  return ready;
+}
+
 const ALT_DIGIT = { Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4" };
 
 function altDigit(input) {
@@ -410,8 +431,7 @@ async function openPos() {
     }
   } else {
     const port = await freePort(8787);
-    server = startServer(port, dataDir());
-    await waitForServer(port, server);
+    await runManagedServer(port, dataDir());
     if (app.isPackaged && process.platform === "win32" && !devInstance) {
       try {
         app.setLoginItemSettings({ openAtLogin: true, path: process.execPath });
@@ -614,11 +634,11 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  if (server && !server.killed) server.kill();
   app.quit();
 });
 
 app.on("before-quit", () => {
+  serverStopping = true;
   globalShortcut.unregister("Control+Left");
   globalShortcut.unregister("Control+Right");
   globalShortcut.unregister("Control+Shift+Left");

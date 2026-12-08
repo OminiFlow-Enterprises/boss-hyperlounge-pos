@@ -5,14 +5,33 @@ import { addItem, createOrder } from "../src/server/services/orderService.js";
 import { generateInvoice, settleInvoice } from "../src/server/services/billingService.js";
 import { setSetting } from "../src/server/services/settingsService.js";
 import { cardSettlementBills, cardSettlementReport, gstTaxSummary, saveBooking } from "../src/server/services/reportService.js";
-import { createTestApp } from "./helpers.js";
+import { createTestApp, provisionTestCard } from "./helpers.js";
 
 describe("card settlement report", () => {
+  it("creates a POS card and reports its HOOP advance as a bank transfer", () => {
+    const { ctx } = createTestApp();
+    const cashier = ctx("cashier");
+    const saved = saveBooking(cashier, {
+      guestName: "HO Guest",
+      cardNo: "2215",
+      advance: rupeesToPaise(500),
+      mop: "BANK TRANSFER / HOOP",
+    });
+    expect(saved.card).toMatchObject({ card_number: "2215", status: "ACTIVE" });
+    expect(saved.balances.usable).toBe(rupeesToPaise(400));
+    expect(cashier.db.prepare("SELECT payment_mode, reference_number FROM card_ledger WHERE idempotency_key = ?")
+      .get(`adv:${saved.id}`)).toEqual({ payment_mode: "CARD", reference_number: "HOOP" });
+    expect(gstTaxSummary(cashier).particulars).toContainEqual({
+      label: "Advance :BANK TRANSFER / HOOP", amount: rupeesToPaise(500),
+    });
+  });
   it("lists the card recharge and only the bills that used that recharge", () => {
     const { seeded, ctx } = createTestApp();
     const waiter = ctx("waiter");
     const cashier = ctx("cashier");
     setSetting(cashier, "service_charge_pct", "0");
+    provisionTestCard(cashier, "1001");
+    provisionTestCard(cashier, "1002");
 
     const first = saveBooking(cashier, {
       guestName: "Jai",
@@ -94,6 +113,7 @@ describe("card settlement report", () => {
   it("keeps a back-dated recharge on that date only", () => {
     const { ctx } = createTestApp();
     const cashier = ctx("cashier");
+    provisionTestCard(cashier, "2214");
     const saved = saveBooking(cashier, {
       guestName: "Old Guest",
       cardNo: "2214",

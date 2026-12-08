@@ -2,9 +2,9 @@ import { expect, it } from "vitest";
 import { generateInvoice, getInvoice, getOpenInvoiceByTable, settleInvoice } from "../src/server/services/billingService.js";
 import { balancesFromLedger } from "../src/server/services/cardService.js";
 import { addItem, createOrder, setBillLineQty } from "../src/server/services/orderService.js";
-import { saveBooking, settlementDetail, settlementReport, updateSettlement } from "../src/server/services/reportService.js";
-import { getTableByCode, openTable } from "../src/server/services/tableService.js";
-import { createTestApp } from "./helpers.js";
+import { gstTaxSummary, saveBooking, settlementDetail, settlementReport, updateSettlement } from "../src/server/services/reportService.js";
+import { createTable, getTableByCode, openTable } from "../src/server/services/tableService.js";
+import { createTestApp, provisionTestCard } from "./helpers.js";
 import { businessDate, businessDateRange } from "../src/shared/businessDate.js";
 
 it("rolls the settlement report date over at 6 a.m. IST", () => {
@@ -43,6 +43,7 @@ it.each(["CASH", "CARD", "MEMBER_CARD"] as const)(
     openTable(cashier, { tableId: table.id });
     const order = createOrder(cashier, table.id) as { id: string };
     addItem(cashier, { orderId: order.id, productId: seeded.products["FOOD-PZ"], qty: 1 });
+    provisionTestCard(cashier, "1234");
     const booking = saveBooking(cashier, { cardNo: "1234", advance: 200_000, mop: "CASH" }) as { card: { id: string } };
     const cardId = booking.card.id;
     const invoice = generateInvoice(cashier, order.id, { serviceChargePct: 10 }) as { id: string; grand_total: number };
@@ -50,9 +51,14 @@ it.each(["CASH", "CARD", "MEMBER_CARD"] as const)(
       method,
       amount: invoice.grand_total,
       ...(method === "MEMBER_CARD" ? { memberCardId: cardId } : {}),
-      ...(method === "CARD" ? { reference: "HDFC" } : {}),
+      ...(method === "CARD" ? { reference: "HOOP" } : {}),
     }], { printReceipt: false });
     const original = getInvoice(cashier, invoice.id);
+    expect(original.payments[0].method).toBe(method);
+    if (method === "CARD") {
+      expect(settlementReport(cashier, undefined, undefined, "BAR", { mop: "BANK TRANSFER", account: "HOOP" }).totals)
+        .toContainEqual({ method, amount: invoice.grand_total });
+    }
     const afterPayment = balancesFromLedger(cashier, cardId);
 
     const reduced = generateInvoice(cashier, order.id, { invoiceId: invoice.id, serviceChargePct: 0 }) as {
@@ -131,6 +137,7 @@ it("posts prepaid settlement parts atomically and rejects stale retries", () => 
     method: string; amount: number; account: string; remark: string;
   };
   const advance = Math.floor(original.amount / 2);
+  provisionTestCard(cashier, "1234");
   const { card } = saveBooking(cashier, { cardNo: "1234", advance: advance + 10_000, mop: "CASH" }) as { card: { id: string } };
   const prepaidPart = { method: "PREPAID CARD", amount: advance, account: "", remark: "", cardNumber: "1234" };
   const remaining = { ...prepaidPart, amount: original.amount - advance };
@@ -162,8 +169,10 @@ it.each(["CASH", "BANK TRANSFER"] as const)("moves a prepaid settlement to anoth
   addItem(cashier, { orderId: order.id, productId: seeded.products["FOOD-PZ"], qty: 1 });
   const invoice = generateInvoice(cashier, order.id) as { id: string; grand_total: number };
   const amount = invoice.grand_total;
-  const book = (cardNo: string, usable: number) =>
-    (saveBooking(cashier, { cardNo, advance: usable + 10_000, mop: "CASH" }) as { card: { id: string } }).card.id;
+  const book = (cardNo: string, usable: number) => {
+    provisionTestCard(cashier, cardNo);
+    return (saveBooking(cashier, { cardNo, advance: usable + 10_000, mop: "CASH" }) as { card: { id: string } }).card.id;
+  };
   const originalCard = book("1234", amount);
   const replacementCard = book("5678", amount);
   const underfundedCard = book("6789", amount - 1);
@@ -213,7 +222,7 @@ it("replaces one settlement with four parts on its original report date", () => 
     method: string; amount: number; account: string; remark: string;
   };
   const lines = [
-    { method: "BANK TRANSFER", amount: 2000, account: "HDFC", remark: "" },
+    { method: "BANK TRANSFER", amount: 2000, account: "HOOP", remark: "" },
     { method: "CASH", amount: 3000, account: "Cash.", remark: "" },
     { method: "BANK TRANSFER", amount: 4000, account: "INDUS", remark: "" },
     { method: "CASH", amount: original.amount - 9000, account: "Cash.", remark: "" },
@@ -245,4 +254,40 @@ it("replaces one settlement with four parts on its original report date", () => 
   const filtered = settlementReport(cashier, "2024-05-02", "2024-05-02", "BAR", { mop: "CASH" });
   expect(filtered.rows).toHaveLength(2);
   expect(filtered.rows.map((row) => row.status)).toEqual(["PARTIAL", "PARTIAL"]);
+});
+
+it("settles and edits a Boss Club bill with HOOP without charging the card twice", () => {
+  const { ctx, seeded, db } = createTestApp();
+  const cashier = ctx("cashier");
+  const card = saveBooking(cashier, { cardNo: "2215", advance: 200_000, mop: "BANK TRANSFER / HOOP" }).card;
+  const table = createTable(cashier, { code: "C1", outlet: "THE BOSS CLUB" });
+  openTable(cashier, { tableId: table.id, cardId: card.id });
+  const order = createOrder(cashier, table.id) as { id: string };
+  addItem(cashier, { orderId: order.id, productId: seeded.products["FOOD-PZ"], qty: 1 });
+  const balance = () => balancesFromLedger(cashier, card.id).usable;
+  const startingBalance = balance();
+  const invoice = generateInvoice(cashier, order.id, { serviceChargePct: 0 }) as { id: string; grand_total: number };
+  expect(balance()).toBe(startingBalance - invoice.grand_total);
+
+  const hoopAmount = 1000;
+  expect(settleInvoice(cashier, invoice.id, [{ method: "CARD", reference: "HOOP", amount: hoopAmount }]))
+    .toMatchObject({ complete: false });
+  expect(balance()).toBe(startingBalance - invoice.grand_total + hoopAmount);
+  const remaining = invoice.grand_total - hoopAmount;
+  expect(settleInvoice(cashier, invoice.id, [{ method: "MEMBER_CARD", amount: remaining }], { printReceipt: false }))
+    .toMatchObject({ complete: true });
+
+  const paymentId = db.prepare("SELECT id FROM payments WHERE invoice_id = ? AND method = 'MEMBER_CARD'")
+    .pluck().get(invoice.id) as string;
+  const edit = (method: string, account: string) => {
+    const original = settlementDetail(cashier, paymentId);
+    return updateSettlement(cashier, paymentId, { original, lines: [{ method, account, amount: remaining, remark: "" }] });
+  };
+  expect(edit("BANK TRANSFER", "HOOP")).toMatchObject({ method: "CARD", account: "HOOP" });
+  expect(balance()).toBe(startingBalance);
+  expect(gstTaxSummary(cashier).particulars).toContainEqual({
+    label: "BANK TRANSFER / HOOP", amount: invoice.grand_total,
+  });
+  expect(edit("PREPAID CARD", "")).toMatchObject({ method: "MEMBER_CARD", member_card_id: card.id });
+  expect(balance()).toBe(startingBalance - remaining);
 });

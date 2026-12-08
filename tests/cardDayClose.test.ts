@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { balancesFromLedger, expireStaleCardBalances, issueCard, rechargeCard, writeLedger } from "../src/server/services/cardService.js";
 import { saveBooking } from "../src/server/services/reportService.js";
-import { createTestApp } from "./helpers.js";
+import { createTestApp, provisionTestCard } from "./helpers.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -43,6 +43,8 @@ it("adds to the same advance card and subtracts an authorized negative entry exa
   const { db, ctx } = createTestApp();
   const entry = { cardNo: "0042", guestName: "Guest", mop: "CASH" };
   try {
+    expect(() => saveBooking(ctx(), { ...entry, advance: 50_000 })).toThrow(/card not found/i);
+    provisionTestCard(ctx(), "0042");
     expect(saveBooking(ctx(), { ...entry, advance: 50_000 }).balances.paid).toBe(40_000);
     expect(saveBooking(ctx(), { ...entry, advance: 5_000 }).balances.paid).toBe(45_000);
     expect(() => saveBooking(ctx(), { ...entry, advance: -1_234 })).toThrow(/permission denied/i);

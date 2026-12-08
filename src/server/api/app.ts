@@ -516,8 +516,8 @@ export function createApp(options: CreateAppOptions) {
   app.post("/api/cards/:id/recharge", requirePerm("RECHARGE"), wrap((req, res) => {
     res.json(cards.rechargeCard(req.ctx, { cardId: req.params.id, ...req.body }));
   }));
-  app.post("/api/cards/swap", requirePerm("CARD_SWAP"), wrap((req, res) => {
-    res.json(cards.swapCard(req.ctx, req.body));
+  app.post("/api/cards/swap", requirePerm("CARD_SWAP"), wrap(() => {
+    throw new AppError("Card creation is disabled in this POS", 403, "CARD_CREATION_DISABLED");
   }));
   app.post("/api/cards/:id/block", requirePerm("CARD_BLOCK"), wrap((req, res) => {
     res.json(cards.blockCard(req.ctx, req.params.id, req.body.reason));
