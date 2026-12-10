@@ -38,7 +38,11 @@ function projectRoot() {
 }
 
 function dataDir() {
-  if (!app.isPackaged) return path.join(projectRoot(), "data");
+  if (!app.isPackaged) {
+    return process.env.POS_DATA_DIR
+      ? path.resolve(process.env.POS_DATA_DIR)
+      : path.join(projectRoot(), "data");
+  }
   const dir = path.join(app.getPath("userData"), "data");
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, "hyperlounge.sqlite");

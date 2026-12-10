@@ -337,6 +337,7 @@ export function gstTaxSummary(
     discount: Number(t.discount) || 0,
     s_total: Number(t.gross_amount) || 0,
     service: Number(t.service_charge) || 0,
+    service_gst: t.service_charge_gst,
     non_gst: 0,
     gst5_base: 0,
     gst5_tax: 0,
@@ -534,6 +535,8 @@ export function gstBillWise(
       : primaryMop === "PREPAID CARD"
         ? "PREPAID CARD"
         : primaryMop || "";
+    const paidTotal = pays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const mopAmount = paidTotal > 0 ? paidTotal : Number(inv.grand_total) || 0;
     rows.push({
       invoice_id: inv.invoice_id,
       bill_no: String(inv.bill_no || ""),
@@ -544,6 +547,7 @@ export function gstBillWise(
       discount,
       gross_amount: Math.max(0, amount - discount),
       service_charge: Number(inv.service_charge) || 0,
+      service_charge_gst: Number(inv.service_charge_gst) || 0,
       net_18: tax.net18,
       sgst_9: tax.sgst,
       cgst_9: tax.cgst,
@@ -553,8 +557,7 @@ export function gstBillWise(
       surchar_20: tax.sur,
       round_off: tax.roundOff,
       net_amount: Number(inv.grand_total) || 0,
-      // Native MOP cell looks like "0.00/- BANK TRANSFER"
-      mop: mopShort ? `0.00/- ${mopShort}` : "",
+      mop: mopShort ? `${(mopAmount / 100).toFixed(2)}/- ${mopShort}` : "",
       payment_modes: mopParts.join(", "),
       food_total: food,
       drinks_total: drinks,
@@ -567,6 +570,7 @@ export function gstBillWise(
     discount: sum("discount"),
     gross_amount: sum("gross_amount"),
     service_charge: sum("service_charge"),
+    service_charge_gst: sum("service_charge_gst"),
     net_18: sum("net_18"),
     sgst_9: sum("sgst_9"),
     cgst_9: sum("cgst_9"),

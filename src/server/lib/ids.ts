@@ -52,9 +52,13 @@ export function financialYearPrefix(d = new Date()): string {
 }
 
 export function nextBillNumber(db: Database.Database, d = new Date()): string {
-  return nextNumber(db, "invoice", financialYearPrefix(d));
+  return nextNumber(db, "invoice", billNumberPrefix(d));
 }
 
 export function peekNextBillNumber(db: Database.Database, d = new Date()): string {
-  return peekNextNumber(db, "invoice", financialYearPrefix(d));
+  return peekNextNumber(db, "invoice", billNumberPrefix(d));
+}
+
+function billNumberPrefix(d: Date): string {
+  return `R-2/${financialYearPrefix(d)}`;
 }

@@ -613,6 +613,147 @@ export function GstReport({ onExit }: { onExit: () => void }) {
   }
   const toLabel = gstSlipDate(to);
 
+  function exportGstFile(format: "csv" | "xls") {
+    let headers: string[] = [];
+    let bodyRows: string[][] = [];
+    const taxTag = taxReport === "liquor" ? "liquor" : taxReport === "fnb" ? "fnb" : "all";
+    const wiseTag = wise === "date" ? "date-wise" : wise === "month" ? "month-wise" : "bill-wise";
+    let fileBase = `gst-${wiseTag}-${taxTag}-${from}-${to}`;
+
+    if (view === "summary") {
+      fileBase = `gst-summary-${taxTag}-${from}-${to}`;
+      headers = ["Particular", "Taxable Value", "Amount / Tax"];
+      bodyRows = [
+        ["Total", "", gstSumAmt(s.total)],
+        ["Discount", "", gstSumAmt(s.discount)],
+        ["S. Total", "", gstSumAmt(s.s_total)],
+        ["Service Charge", "", gstSumAmt(s.service)],
+        ["Non GST", "", gstSumAmt(s.non_gst)],
+        ["GST 5%", gstSumAmt(s.gst5_base), gstSumAmt(s.gst5_tax)],
+        ["GST 18%", gstSumAmt(s.gst18_base), gstSumAmt(s.gst18_tax)],
+        ["Vat 20%", gstSumAmt(s.vat20_base), gstSumAmt(s.vat20_tax)],
+        ["Surcharge Only", gstSumAmt(s.surcharge20_base), gstSumAmt(s.surcharge20_tax)],
+        ["Round Off", "", gstSumAmt(s.round_off)],
+        ["Total Tax", "", gstSumAmt(s.total_tax)],
+        ["Net Amount", "", gstSumAmt(s.net_amount)],
+        ["", "", ""],
+        ...particulars.map((p: any) => [String(p.particular ?? ""), "", gstSumAmt(p.amount)]),
+      ];
+    } else {
+      const filteredRows = rows.filter((r: any) => {
+        if (taxReport === "liquor") return (Number(r.drinks_total) || 0) > 0 || (Number(r.net_20) || 0) > 0;
+        if (taxReport === "fnb") return (Number(r.food_total) || 0) > 0 || (Number(r.net_18) || 0) > 0;
+        return true;
+      });
+
+      const activeCols: Array<[string, string, boolean]> =
+        taxReport === "liquor"
+          ? [
+              ["net_20", "NET 20%", true],
+              ["vat_20", "VAT 20%", true],
+              ["net_surchar", "NETSurCh", true],
+              ["surchar_20", "SurChar", true],
+              ["liquor_net", "Liquor Net Amount", true],
+            ]
+          : taxReport === "fnb"
+            ? [
+                ["net_18", "NET 18%", true],
+                ["sgst_9", "SGST 9%", true],
+                ["cgst_9", "CGST 9%", true],
+                ["fnb_net", "FnB Net Amount", true],
+              ]
+            : GST_COLS.filter(([, , money]) => money).map(([k, label]) => [k, label, true]);
+
+      const calcVal = (r: any, k: string) => {
+        if (k === "liquor_net") {
+          return (Number(r.net_20) || 0) + (Number(r.vat_20) || 0) + (Number(r.surchar_20) || 0);
+        }
+        if (k === "fnb_net") {
+          return (Number(r.net_18) || 0) + (Number(r.sgst_9) || 0) + (Number(r.cgst_9) || 0);
+        }
+        return Number(r[k]) || 0;
+      };
+
+      if (wise === "date" || wise === "month") {
+        const grouped = new Map<string, { count: number; sums: Record<string, number> }>();
+        for (const r of filteredRows) {
+          const rawDate = String(r.bill_date ?? "");
+          const key = wise === "month" ? rawDate.slice(3) : rawDate;
+          const entry = grouped.get(key) || { count: 0, sums: {} };
+          entry.count += 1;
+          for (const [k] of activeCols) {
+            entry.sums[k] = (entry.sums[k] || 0) + calcVal(r, k);
+          }
+          grouped.set(key, entry);
+        }
+        headers = [wise === "month" ? "Month" : "Date", "Bills", ...activeCols.map(([, label]) => label)];
+        const grandSums: Record<string, number> = {};
+        let grandCount = 0;
+        for (const [dt, entry] of grouped.entries()) {
+          grandCount += entry.count;
+          for (const [k] of activeCols) grandSums[k] = (grandSums[k] || 0) + (entry.sums[k] || 0);
+          bodyRows.push([dt, String(entry.count), ...activeCols.map(([k]) => gstAmt(entry.sums[k] || 0))]);
+        }
+        if (bodyRows.length) {
+          bodyRows.push(["TOTAL", String(grandCount), ...activeCols.map(([k]) => gstAmt(grandSums[k] || 0))]);
+        }
+      } else {
+        const billCols: Array<[string, string, boolean]> =
+          taxReport === "all"
+            ? GST_COLS.map(([k, label, money]) => [k, label, Boolean(money)])
+            : [
+                ["bill_no", "Bill No.", false],
+                ["bill_date", "Bill Date", false],
+                ["client_name", "Client Name", false],
+                ["gstin", "GSTIN", false],
+                ...activeCols,
+                ["mop", "MOP", false],
+                ["payment_modes", "PaymentModes", false],
+              ];
+        headers = billCols.map(([, label]) => label);
+        const colTotals: Record<string, number> = {};
+        for (const r of filteredRows) {
+          bodyRows.push(
+            billCols.map(([k, , money]) => {
+              if (!money) return String(r[k] ?? "");
+              const v = calcVal(r, k);
+              colTotals[k] = (colTotals[k] || 0) + v;
+              return gstAmt(v);
+            }),
+          );
+        }
+        if (filteredRows.length) {
+          bodyRows.push(
+            billCols.map(([k, , money], i) => (i === 0 ? "TOTAL" : money ? gstAmt(colTotals[k] || 0) : "")),
+          );
+        }
+      }
+    }
+
+    const a = document.createElement("a");
+    if (format === "csv") {
+      const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const csv = "\uFEFF" + [headers, ...bodyRows].map((row) => row.map(esc).join(",")).join("\r\n");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      a.download = `${fileBase}.csv`;
+    } else {
+      const escHtml = (v: string) =>
+        String(v ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      const thead = `<tr>${headers.map((h) => `<th>${escHtml(h)}</th>`).join("")}</tr>`;
+      const tbody = bodyRows
+        .map((row) => `<tr>${row.map((c) => `<td>${escHtml(c)}</td>`).join("")}</tr>`)
+        .join("");
+      const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><table border="1"><thead>${thead}</thead><tbody>${tbody}</tbody></table></body></html>`;
+      a.href = URL.createObjectURL(new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8" }));
+      a.download = `${fileBase}.xls`;
+    }
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
   return (
     <div className="gst-page">
       <aside className="gst-filter">
@@ -666,6 +807,8 @@ export function GstReport({ onExit }: { onExit: () => void }) {
           <button type="button" className="fn" onClick={() => void loadBills()}>Refresh</button>
           <button type="button" className="fn" onClick={() => void loadTaxSummary()}>Tax Summery Small Print</button>
           <button type="button" className="fn" onClick={() => void exportPdf()}>Export</button>
+          <button type="button" className="fn" onClick={() => exportGstFile("csv")}>Export CSV</button>
+          <button type="button" className="fn" onClick={() => exportGstFile("xls")}>Export Excel</button>
           <button type="button" className="fn" disabled tabIndex={-1}>Mail</button>
           <button type="button" className="fn" onClick={onExit}>Close</button>
         </div>
@@ -684,7 +827,40 @@ export function GstReport({ onExit }: { onExit: () => void }) {
             </table>
           </div>
         )}
-        {view === "bills" && (
+        {view === "bills" && (() => {
+          const displayRows =
+            wise === "bill"
+              ? rows
+              : Array.from(
+                  rows.reduce((map: Map<string, any>, r: any) => {
+                    const rawDate = String(r.bill_date ?? "");
+                    const key = wise === "month" ? rawDate.slice(3) : rawDate;
+                    let agg = map.get(key);
+                    if (!agg) {
+                      agg = {
+                        invoice_id: key,
+                        bill_no: "",
+                        bill_date: key,
+                        client_name: "",
+                        gstin: "",
+                        mop: "",
+                        payment_modes: "",
+                        _count: 0,
+                      };
+                      for (const [k, , money] of GST_COLS) {
+                        if (money) agg[k] = 0;
+                      }
+                      map.set(key, agg);
+                    }
+                    agg._count += 1;
+                    agg.bill_no = `${agg._count} Bills`;
+                    for (const [k, , money] of GST_COLS) {
+                      if (money) agg[k] += Number(r[k]) || 0;
+                    }
+                    return map;
+                  }, new Map<string, any>()).values(),
+                );
+          return (
           <>
             <div className="gst-grid-wrap">
               <table className="gst-bill-grid">
@@ -694,7 +870,7 @@ export function GstReport({ onExit }: { onExit: () => void }) {
                   </tr>
                 </thead>
                 <tbody ref={selection.body}>
-                  {rows.map((r: any, i: number) => (
+                  {displayRows.map((r: any, i: number) => (
                     <tr
                       key={String(r.invoice_id || i)}
                       tabIndex={-1}
@@ -707,7 +883,7 @@ export function GstReport({ onExit }: { onExit: () => void }) {
                       ))}
                     </tr>
                   ))}
-                  {!!rows.length && (
+                  {!!displayRows.length && (
                     <tr className="gst-total-row">
                       {GST_COLS.map(([k, , money], i) => (
                         <td key={k} className={money ? "num" : undefined}>
@@ -728,7 +904,8 @@ export function GstReport({ onExit }: { onExit: () => void }) {
               <label>Food <input className="win" readOnly tabIndex={-1} value={String(Math.round((Number(footer.food) || 0) / 100))} /></label>
             </div>
           </>
-        )}
+          );
+        })()}
         {view === "summary" && (
           <div className="gst-summary-view">
             <CrystalChrome
@@ -783,6 +960,10 @@ export function GstReport({ onExit }: { onExit: () => void }) {
                     <tr><td>Round Off</td><td colSpan={2} /><td className="num">{gstSumAmt(s.round_off)}</td></tr>
                     <tr><td>Total Tax</td><td colSpan={2} /><td className="num">{gstSumAmt(s.total_tax)}</td></tr>
                     <tr><td>Net Amount</td><td colSpan={2} /><td className="num">{gstSumAmt(s.net_amount)}</td></tr>
+                    <tr><td colSpan={4}><strong>Reconciliation excluding service charges</strong></td></tr>
+                    <tr><td>Service Charge</td><td colSpan={2} /><td className="num">{gstSumAmt(0)}</td></tr>
+                    <tr><td>Service Charge GST Excluded</td><td colSpan={2} /><td className="num">{gstSumAmt(s.service_gst)}</td></tr>
+                    <tr><td>Net Amount Excluding Service Charge and GST</td><td colSpan={2} /><td className="num">{gstSumAmt((s.net_amount ?? 0) - (s.service ?? 0) - (s.service_gst ?? 0))}</td></tr>
                   </tbody>
                 </table>
                 <table className="gst-sum-mop">
