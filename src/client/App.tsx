@@ -16,6 +16,7 @@ import { ItemMasterDialog } from "./ItemMaster";
 import { ComplimentaryMasterDialog } from "./ComplimentaryMaster";
 import { LoginGate } from "./Login";
 import { UserMaster } from "./UserMaster";
+import { HotelBookingScreen } from "./HotelBooking";
 
 const ReportHost = lazy(() => import("./Reports").then((module) => ({ default: module.ReportHost })));
 
@@ -153,6 +154,13 @@ const MENUS: Array<{ id: string; label: string; items: MenuNode[] }> = [
     label: "Master",
     items: [
       { label: "User", view: "user-master" },
+    ],
+  },
+  {
+    id: "hotel",
+    label: "Hotel",
+    items: [
+      { label: "Room Booking & Bill", view: "hotel-booking" },
     ],
   },
   {
@@ -607,7 +615,13 @@ export function App() {
         </div>
       )}
 
-      {signedIn && view !== "billing" && view !== "login" && view !== "user-master" && (
+      {signedIn && view === "hotel-booking" && (
+        <div className="workarea plain">
+          <HotelBookingScreen onExit={() => go("billing")} />
+        </div>
+      )}
+
+      {signedIn && view !== "billing" && view !== "login" && view !== "user-master" && view !== "hotel-booking" && (
         <div className={`workarea ${["card-block","advance-booking","booking-report","item-wise-sale","item-wise-group","settlement-report","card-settlement-report","kot-report","bill-report","history","item-combine-stock","outlet-stock","time-sale","tax-wise"].includes(view) ? "plain" : ""}`}>
           {view === "kot" && <div className="rpt-page plain" style={{ padding: 8 }}><KotBoard onPrintError={notify} /></div>}
           {view === "kitchen" && <div className="rpt-page plain" style={{ padding: 8 }}><KotBoard station="KITCHEN" onPrintError={notify} /></div>}

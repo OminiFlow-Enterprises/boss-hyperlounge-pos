@@ -560,6 +560,27 @@ ipcMain.handle("pos:export-pdf", async (event, opts) => {
   return pdf;
 });
 
+ipcMain.handle("pos:export-html-pdf", async (_event, { html, landscape }) => {
+  const win = new BrowserWindow({
+    show: false,
+    width: 900,
+    height: 1200,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, offscreen: true, backgroundThrottling: false },
+  });
+  try {
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(String(html || ""))}`);
+    await win.webContents.executeJavaScript("document.fonts.ready.then(() => true)");
+    return await win.webContents.printToPDF({
+      printBackground: true,
+      landscape: Boolean(landscape),
+      pageSize: "A4",
+      margins: { marginType: "default" },
+    });
+  } finally {
+    win.destroy();
+  }
+});
+
 ipcMain.handle("pos:print-item-wise-sales", (event) => new Promise((resolve) => {
   event.sender.print({ silent: false, pageSize: "A4" }, (ok, error) => {
     resolve({ ok, error });

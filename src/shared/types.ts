@@ -122,7 +122,8 @@ export type NavView =
   | "advance-booking"
   | "card-block"
   | "item-transfer-report"
-  | "table-transfer-report";
+  | "table-transfer-report"
+  | "hotel-booking";
 
 export type BillLineEdit =
   | { kind: "add"; id: string; productId: string; qty: number; outlet: string }

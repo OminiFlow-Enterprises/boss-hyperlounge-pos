@@ -23,6 +23,8 @@ import * as inventory from "../services/inventoryService.js";
 import * as settings from "../services/settingsService.js";
 import * as items from "../services/itemService.js";
 import * as complimentary from "../services/complimentaryService.js";
+import * as hotelBookings from "../services/hotelBookingService.js";
+import { renderHotelInvoiceHtml, renderHotelInvoicesBulkHtml } from "../hardware/hotelInvoiceHtml.js";
 
 declare global {
   namespace Express {
@@ -954,6 +956,39 @@ export function createApp(options: CreateAppOptions) {
   }));
   app.get("/api/bookings", wrap((req, res) => report(req, res, "listBookings")));
   app.post("/api/bookings", wrap((req, res) => res.json(reports.saveBooking(req.ctx, req.body ?? {}))));
+
+  app.get("/api/hotel-bookings", wrap((req, res) => {
+    res.json({
+      bookings: hotelBookings.listHotelBookings(req.ctx.db, {
+        from: req.query.from ? String(req.query.from) : undefined,
+        to: req.query.to ? String(req.query.to) : undefined,
+        search: req.query.search ? String(req.query.search) : undefined,
+      }),
+    });
+  }));
+  app.post("/api/hotel-bookings", wrap((req, res) => {
+    const createdBy = req.ctx.actor?.staffName || "adminRD";
+    res.json({ booking: hotelBookings.createHotelBooking(req.ctx.db, { ...(req.body ?? {}), createdBy }) });
+  }));
+  app.put("/api/hotel-bookings/:id", wrap((req, res) => {
+    res.json({ booking: hotelBookings.updateHotelBooking(req.ctx.db, String(req.params.id), req.body ?? {}) });
+  }));
+  app.delete("/api/hotel-bookings/:id", wrap((req, res) => {
+    hotelBookings.deleteHotelBooking(req.ctx.db, String(req.params.id));
+    res.json({ ok: true });
+  }));
+  app.get("/api/hotel-bookings/bulk-invoice-html", wrap((req, res) => {
+    const list = hotelBookings.listHotelBookings(req.ctx.db, {
+      from: req.query.from ? String(req.query.from) : undefined,
+      to: req.query.to ? String(req.query.to) : undefined,
+      search: req.query.search ? String(req.query.search) : undefined,
+    });
+    res.type("html").send(renderHotelInvoicesBulkHtml(list));
+  }));
+  app.get("/api/hotel-bookings/:id/invoice-html", wrap((req, res) => {
+    const booking = hotelBookings.getHotelBooking(req.ctx.db, String(req.params.id));
+    res.type("html").send(renderHotelInvoiceHtml(booking));
+  }));
   app.post("/api/reports/day-close", wrap((req, res) => res.json(reports.dayClose(req.ctx, req.body.date))));
   app.get("/api/audit", wrap((req, res) => report(req, res, "listAudit")));
 

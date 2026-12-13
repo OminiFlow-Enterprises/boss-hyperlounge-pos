@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { nextSequence } from "../lib/ids.js";
+import { seedInitialHotelBookings } from "../services/hotelBookingService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -180,6 +181,51 @@ const migrations: Array<{ version: number; apply: (db: Database.Database) => voi
     `),
   },
   { version: 5, apply: installCardExpiryGuards },
+  {
+    version: 6,
+    apply: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS hotel_bookings (
+          id TEXT PRIMARY KEY,
+          bill_no TEXT NOT NULL,
+          gr_no TEXT NOT NULL,
+          receipt_no INTEGER NOT NULL,
+          guest_name TEXT NOT NULL,
+          bill_to TEXT NOT NULL DEFAULT '',
+          company_name TEXT NOT NULL DEFAULT '',
+          company_address TEXT NOT NULL DEFAULT '',
+          gstin TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          city TEXT NOT NULL DEFAULT '',
+          nationality TEXT NOT NULL DEFAULT 'INDIAN',
+          mobile TEXT NOT NULL DEFAULT '',
+          purpose TEXT NOT NULL DEFAULT 'stay',
+          no_of_person TEXT NOT NULL DEFAULT '',
+          room_no TEXT NOT NULL,
+          room_category TEXT NOT NULL DEFAULT 'DELUXE',
+          plan_type TEXT NOT NULL DEFAULT 'EP',
+          source TEXT NOT NULL DEFAULT 'Direct',
+          arrival_date TEXT NOT NULL,
+          arrival_time TEXT NOT NULL DEFAULT '',
+          departure_date TEXT NOT NULL,
+          departure_time TEXT NOT NULL DEFAULT '',
+          days INTEGER NOT NULL DEFAULT 1,
+          room_count INTEGER NOT NULL DEFAULT 1,
+          rate_per_room_paise INTEGER NOT NULL DEFAULT 750000,
+          sgst_rate REAL NOT NULL DEFAULT 9,
+          cgst_rate REAL NOT NULL DEFAULT 9,
+          other_dues_paise INTEGER NOT NULL DEFAULT 0,
+          allowance_paise INTEGER NOT NULL DEFAULT 0,
+          advance_paise INTEGER NOT NULL DEFAULT 0,
+          payment_mode TEXT NOT NULL DEFAULT 'CASH',
+          created_by TEXT NOT NULL DEFAULT 'adminRD',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hotel_bookings_departure ON hotel_bookings(departure_date);
+      `);
+      seedInitialHotelBookings(db);
+    },
+  },
 ];
 
 export function installCardExpiryGuards(db: Database.Database): void {
@@ -303,6 +349,7 @@ export function resetDatabase(db: Database.Database): void {
     DROP TABLE IF EXISTS sessions;
     DROP TABLE IF EXISTS staff;
     DROP TABLE IF EXISTS terminals;
+    DROP TABLE IF EXISTS hotel_bookings;
     DROP TABLE IF EXISTS bookings;
     DROP TABLE IF EXISTS sequences;
     PRAGMA user_version = 0;
