@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { ignoreRepeatedPrintKey, printBill } from "./printActions";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "./api";
-import { billLineTaxes, parseRupeesInput } from "../shared/money";
+import { billLineTaxes, parseRupeesInput, serviceChargeGst } from "../shared/money";
 import { billApprovalFields } from "../shared/billApproval";
 import { billDateParts } from "../shared/businessDate";
 import { formatTableNo } from "../shared/tableLabel";
@@ -569,6 +569,7 @@ export function PrepareBillDialog({
         discountable: 0,
         discount: 0,
         service: 0,
+        serviceGst: 0,
         roundOff: 0,
         grand: 0,
         extra: 0,
@@ -590,12 +591,14 @@ export function PrepareBillDialog({
     const discount = advance ? Number(bill?.discount ?? 0) : discMode.current === "amt"
       ? Math.max(0, Math.min(Math.round((Number(discAmt) || 0) * 100), discountable))
       : Math.min(discountable, Math.round((discountable * (Number(discPct) || 0)) / 100));
-    const tax = billLineTaxes(taxLines, discount, discountable).reduce((total, lineTax) => total + lineTax, 0);
+    const itemTax = billLineTaxes(taxLines, discount, discountable).reduce((total, lineTax) => total + lineTax, 0);
     const other = Math.round((Number(delivery) || 0) * 100);
     const after = Math.max(0, subtotal - discount);
     const service = svcMode === "INCLUSIVE"
       ? Math.round(after - after / (1 + pct / 100))
       : Math.round((after * pct) / 100);
+    const serviceGst = serviceChargeGst(service);
+    const tax = itemTax + serviceGst;
     const unrounded = svcMode === "INCLUSIVE" ? after + tax + other : after + service + tax + other;
     const grand = Math.round(unrounded / 100) * 100;
     return {
@@ -606,6 +609,7 @@ export function PrepareBillDialog({
       discountable,
       discount,
       service,
+      serviceGst,
       roundOff: grand - unrounded,
       grand,
       extra,
@@ -1501,6 +1505,9 @@ export function PrepareBillDialog({
                         </div>
                       </td>
                     </tr>
+                    {shown.serviceGst > 0 && (
+                      <tr><td className="lbl">GST on S.C. (18%) :</td><td><input className="win" readOnly value={rupee(shown.serviceGst)} /></td></tr>
+                    )}
                     <tr><td className="lbl">Total Tax :</td><td><input className="win" readOnly value={rupee(shown.tax)} /></td></tr>
                     <tr><td className="lbl">Delivery Charge :</td><td><input className="win" data-num="dec" readOnly={isComplimentary || advance} value={isComplimentary ? "0" : delivery} onChange={(e) => { if (!isComplimentary) setDelivery(numText(e.target.value)); }} onBlur={() => { if (!isComplimentary) void load(); }} /></td></tr>
                     <tr><td className="lbl">Round Off :</td><td><input className="win" readOnly value={rupee(shown.roundOff)} /></td></tr>

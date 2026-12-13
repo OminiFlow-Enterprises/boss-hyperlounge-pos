@@ -1,6 +1,11 @@
 /** All money is stored as integer paise. ₹1.00 = 100. */
 
 export const PAISE = 100;
+export const SERVICE_CHARGE_GST_RATE = 18;
+
+export function serviceChargeGst(serviceCharge: number): number {
+  return Math.round((serviceCharge * SERVICE_CHARGE_GST_RATE) / 100);
+}
 
 export function rupeesToPaise(rupees: number): number {
   return Math.round(rupees * PAISE);

@@ -2,7 +2,7 @@ import { isAdvanceOutlet } from "../../shared/userRights.js";
 import { billDateTime } from "../../shared/businessDate.js";
 import { assertPermission } from "../../shared/permissions.js";
 import { cleanPaymentReference, HOOP_BANK_ACCOUNT } from "../../shared/paymentAccounts.js";
-import { billLineTaxes, formatINR } from "../../shared/money.js";
+import { billLineTaxes, formatINR, serviceChargeGst } from "../../shared/money.js";
 import { AppError, InsufficientBalanceError } from "../lib/errors.js";
 import { audit, enqueueSync } from "../lib/audit.js";
 import type { AppContext } from "../lib/context.js";
@@ -158,7 +158,8 @@ export function previewBill(
   const afterDiscount = Math.max(0, subtotal - discount);
   const serviceCharge =
     mode === "INCLUSIVE" ? Math.round(afterDiscount - afterDiscount / (1 + pct / 100)) : Math.round((afterDiscount * pct) / 100);
-  const tax = mapped.reduce((s, i) => s + i.tax, 0);
+  const serviceGst = serviceChargeGst(serviceCharge);
+  const tax = mapped.reduce((s, i) => s + i.tax, 0) + serviceGst;
   const unrounded =
     mode === "INCLUSIVE" ? afterDiscount + tax + otherCharges : afterDiscount + serviceCharge + tax + otherCharges;
   const grandTotal = Math.round(unrounded / 100) * 100;
@@ -173,7 +174,7 @@ export function previewBill(
     drinksTotal,
     tax,
     serviceCharge,
-    serviceChargeGst: 0,
+    serviceChargeGst: serviceGst,
     serviceChargePct: pct,
     serviceChargeMode: mode,
     discount,

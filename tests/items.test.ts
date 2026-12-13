@@ -146,14 +146,14 @@ describe("item master", () => {
     expect(water?.tax_rate).toBe(0);
     expect(water?.tax).toBe(0);
     expect(bill.serviceCharge).toBe(rupeesToPaise(14));
-    expect(bill.serviceChargeGst).toBe(0);
-    expect(bill.tax).toBe(1800);
-    expect(bill.grandTotal).toBe(17200);
+    expect(bill.serviceChargeGst).toBe(252);
+    expect(bill.tax).toBe(2052);
+    expect(bill.grandTotal).toBe(17500);
     const inclusive = previewBill(cashier, order.id, { serviceChargePct: 10, serviceChargeMode: "INCLUSIVE" });
     expect(inclusive.serviceCharge).toBe(1273);
-    expect(inclusive.serviceChargeGst).toBe(0);
-    expect(inclusive.tax).toBe(1800);
-    expect(inclusive.grandTotal).toBe(15800);
+    expect(inclusive.serviceChargeGst).toBe(229);
+    expect(inclusive.tax).toBe(2029);
+    expect(inclusive.grandTotal).toBe(16000);
     expect(previewBill(cashier, order.id, { serviceChargePct: 0 }).tax).toBe(1800);
 
     await sendKot(waiter, order.id);

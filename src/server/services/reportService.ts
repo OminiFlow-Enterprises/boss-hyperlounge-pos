@@ -1096,7 +1096,8 @@ export function kotReport(
                       ${KOT_ORDER_CARD} AS order_card,
                       k.created_at, k.notes AS kot_remark, k.station, k.status, k.type,
                       COALESCE(s.name, '') AS steward,
-                      COALESCE(s.username, k.station, '') AS user_id,
+                      COALESCE(punch.user_name, operator.name, '') AS operator_name,
+                      COALESCE(operator.username, punch.user_name, '') AS user_id,
                       COALESCE(NULLIF(t.outlet, ''), 'BAR') AS outlet_name,
                       (SELECT i.invoice_number FROM invoices i WHERE i.order_id = k.order_id ORDER BY i.created_at DESC LIMIT 1) AS bill_no,
                       (SELECT COALESCE(SUM(oi.unit_price * ki2.qty), 0)
@@ -1106,6 +1107,21 @@ export function kotReport(
                FROM kots k
                JOIN dining_tables t ON t.id = k.table_id
                LEFT JOIN staff s ON s.id = k.waiter_id
+               LEFT JOIN audit_log punch ON punch.rowid = COALESCE(
+                 (SELECT sent.rowid FROM audit_log sent
+                   WHERE sent.action = 'KOT_SEND' AND sent.entity_type = 'order'
+                     AND sent.entity_id = k.order_id AND sent.created_at >= k.created_at
+                     AND EXISTS (
+                       SELECT 1 FROM json_each(CASE WHEN json_valid(sent.new_value) THEN sent.new_value END)
+                        WHERE value = k.kot_number
+                     )
+                   ORDER BY sent.created_at, sent.rowid LIMIT 1),
+                 (SELECT cancelled.rowid FROM audit_log cancelled
+                   WHERE cancelled.action = 'KOT_CANCEL_SLIP' AND cancelled.entity_type = 'kot'
+                     AND cancelled.entity_id = k.id
+                   ORDER BY cancelled.created_at, cancelled.rowid LIMIT 1)
+               )
+               LEFT JOIN staff operator ON operator.id = punch.user_id
                WHERE ${where.join(" AND ")}
                ORDER BY k.created_at`;
   const rows = (ctx.db.prepare(sql).all(...args) as Array<Record<string, unknown>>).map((r) => {

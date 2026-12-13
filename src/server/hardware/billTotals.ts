@@ -1,5 +1,7 @@
 /** Bill footer rows under Total — match THE BOSS slip sequence. Money is paise. */
 
+import { SERVICE_CHARGE_GST_RATE } from "../../shared/money.js";
+
 export type BillLineForTax = {
   amount: number;
   taxRate: number;
@@ -171,6 +173,11 @@ export function buildBillTotalLines(input: {
 
   // Display CGST/SGST as equal halves; odd paise goes to Round Off (not shown as 265.53/265.52).
   let gstOddPaise = 0;
+  const itemGstAtServiceRate = gstByRate.get(SERVICE_CHARGE_GST_RATE);
+  const mergeServiceGst = serviceGst > 0 && (itemGstAtServiceRate?.tax ?? 0) > 0;
+  if (mergeServiceGst) {
+    addAcc(gstByRate, SERVICE_CHARGE_GST_RATE, input.serviceCharge, serviceGst);
+  }
 
   // No per-line rates available: still print CGST/SGST with % from the invoice tax total
   if (
@@ -181,10 +188,6 @@ export function buildBillTotalLines(input: {
     otherByRate.size === 0
   ) {
     addAcc(gstByRate, 18, 0, itemTaxTotal);
-  }
-
-  if (serviceGst > 0) {
-    addAcc(gstByRate, 18, input.serviceCharge, serviceGst);
   }
 
   for (const g of [...gstByRate.values()].sort((a, b) => a.rate - b.rate)) {
@@ -202,6 +205,15 @@ export function buildBillTotalLines(input: {
       base: g.base || undefined,
       amount: half,
     });
+  }
+
+  if (serviceGst > 0 && !mergeServiceGst) {
+    const halfRate = SERVICE_CHARGE_GST_RATE / 2;
+    const cgst = Math.round(serviceGst / 2);
+    rows.push(
+      { label: `CGST ${halfRate}% on S.C.`, base: input.serviceCharge, amount: cgst },
+      { label: `SGST ${halfRate}% on S.C.`, base: input.serviceCharge, amount: serviceGst - cgst },
+    );
   }
 
   if (input.otherCharges > 0) {

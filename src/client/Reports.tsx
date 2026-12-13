@@ -2981,7 +2981,7 @@ function KotReport({ outlet, advance, operator, onExit }: { outlet?: string; adv
         <table className="data set-table bill-rpt-table">
           <thead>
             <tr>
-              {["KOT No", "Manual KOT No.", "Table No", "KOT Date", "KOT Time", "Bill No.", "Net Amount", "Steward Name", "KOT Remark", "User ID"].map((h) => (
+              {["KOT No", "Manual KOT No.", "Table No", "KOT Date", "KOT Time", "Bill No.", "Net Amount", "Steward Name", "KOT Remark", "Operator Name", "User ID"].map((h) => (
                 <th key={h}>{h}</th>
               ))}
             </tr>
@@ -3005,6 +3005,7 @@ function KotReport({ outlet, advance, operator, onExit }: { outlet?: string; adv
                   <td className="num">{inr(r.net_amount)}</td>
                   <td>{r.steward || ""}</td>
                   <td>{r.kot_remark || ""}</td>
+                  <td>{r.operator_name || ""}</td>
                   <td>{r.user_id || ""}</td>
                 </tr>
               );

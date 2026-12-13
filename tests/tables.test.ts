@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { rupeesToPaise } from "../src/shared/money.js";
 import { openTable, transferTable, transferTableAndPrint, mergeTables, getTableByCode, splitTable, createTable, transferItems, listTables } from "../src/server/services/tableService.js";
 import { formatKotHtml } from "../src/server/hardware/kotReceiptHtml.js";
+import { buildBillTotalLines } from "../src/server/hardware/billTotals.js";
 import type { KotPrintPayload } from "../src/server/hardware/types.js";
 import { addItem, createOrder, sendKot, getOrderDetail, reprintKot, setBillLineQty, setBillLineProduct, setBillLinePrice } from "../src/server/services/orderService.js";
 import { generateInvoice, settleInvoice, previewBill, printReceipt, cardSpendable, settleClubFromCard } from "../src/server/services/billingService.js";
@@ -12,6 +13,20 @@ import { resolvePrice } from "../src/server/services/pricingService.js";
 import { createTestApp } from "./helpers.js";
 
 describe("tables, KOT and billing", () => {
+  it("combines service-charge GST with item GST at the same rate", () => {
+    const rows = buildBillTotalLines({
+      lines: [{ amount: 10000, taxRate: 18 }, { amount: 10000, taxRate: 5 }],
+      discount: 0, serviceCharge: 2000, serviceChargePct: 10,
+      serviceChargeGst: 360, taxTotal: 2660, otherCharges: 0, roundOff: 0,
+    });
+    expect(rows.filter(({ label }) => /^(CGST|SGST)/.test(label))).toEqual([
+      { label: "CGST 2.5%", base: 10000, amount: 250 },
+      { label: "SGST 2.5%", base: 10000, amount: 250 },
+      { label: "CGST 9.0%", base: 12000, amount: 1080 },
+      { label: "SGST 9.0%", base: 12000, amount: 1080 },
+    ]);
+  });
+
   it("saves and prints bills after midnight using the previous business date until day close", async () => {
     vi.setSystemTime(new Date("2026-04-01T05:59:59+05:30"));
     vi.stubEnv("POS_BILL_PRINT", "html");
@@ -30,7 +45,7 @@ describe("tables, KOT and billing", () => {
       const orderId = orderFor("01");
       const preview = previewBill(cashier, orderId);
       expect(preview.createdAt).toBe("2026-03-31T18:28:00.000Z");
-      expect(preview.invoiceNumber).toMatch(/^25-26\//);
+      expect(preview.invoiceNumber).toMatch(/^R-2\/25-26\//);
       const bill = generateInvoice(cashier, orderId) as { id: string; invoice_number: string; created_at: string };
       expect(bill.created_at).toBe(preview.createdAt);
       expect(bill.invoice_number).toBe(preview.invoiceNumber);
@@ -42,10 +57,41 @@ describe("tables, KOT and billing", () => {
       expect(generateInvoice(cashier, orderId, { invoiceId: bill.id })).toMatchObject({ created_at: bill.created_at });
       expect(generateInvoice(cashier, orderFor("02"))).toMatchObject({
         created_at: "2026-04-01T00:30:00.000Z",
-        invoice_number: expect.stringMatching(/^26-27\//),
+        invoice_number: expect.stringMatching(/^R-2\/26-27\//),
       });
     } finally {
       vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("adds 18% GST to the service charge and itemizes it on the bill", async () => {
+    vi.stubEnv("POS_BILL_PRINT", "html");
+    const { ctx, db, seeded } = createTestApp();
+    try {
+      const cashier = ctx("cashier");
+      const table = getTableByCode(cashier, "01");
+      openTable(cashier, { tableId: table.id });
+      const order = createOrder(cashier, table.id) as { id: string };
+      addItem(cashier, { orderId: order.id, productId: seeded.products["FOOD-PZ"], qty: 1 });
+
+      const options = { serviceChargePct: 10, serviceChargeMode: "EXCLUSIVE" as const };
+      expect(previewBill(cashier, order.id, options)).toMatchObject({
+        serviceCharge: 6000, serviceChargeGst: 1080, tax: 4080, grandTotal: 70100,
+      });
+      const invoice = generateInvoice(cashier, order.id, options) as { id: string };
+      expect(invoice).toMatchObject({ service_charge_gst: 1080, tax: 4080, grand_total: 70100 });
+      const receipt = await printReceipt(cashier, invoice.id);
+      expect(receipt).toMatchObject({ html: expect.stringContaining("CGST 9% on S.C.") });
+      expect(receipt).toMatchObject({ html: expect.stringContaining("SGST 9% on S.C.") });
+
+      const updated = generateInvoice(cashier, order.id, { invoiceId: invoice.id, serviceChargePct: 0 });
+      expect(updated).toMatchObject({ service_charge: 0, service_charge_gst: 0, tax: 3000, grand_total: 63000 });
+      expect(await printReceipt(cashier, invoice.id)).toMatchObject({
+        html: expect.not.stringMatching(/S\.C\. VOLUNTARY|(?:CGST|SGST) 9% on S\.C\./),
+      });
+    } finally {
+      db.close();
       vi.unstubAllEnvs();
     }
   });

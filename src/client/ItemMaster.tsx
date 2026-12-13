@@ -712,7 +712,14 @@ export function ItemMasterDialog({ onClose, onSaved }: { onClose: () => void; on
                 className="win im-money"
                 data-num="dec"
                 value={cost}
-                onChange={(e) => setCost(moneyText(e.target.value))}
+                onChange={(e) => {
+                  const value = moneyText(e.target.value);
+                  setCost(value);
+                  if ((Number(value) || 0) !== (Number(cost) || 0)) {
+                    const rate = fixedMoney(value);
+                    setRates((rows) => rows.map((row) => ({ ...row, rate })));
+                  }
+                }}
                 onBlur={(e) => setCost(fixedMoney(e.target.value))}
                 onKeyDown={(e) => {
                   if (e.key !== "Enter") return;

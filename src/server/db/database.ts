@@ -179,7 +179,51 @@ const migrations: Array<{ version: number; apply: (db: Database.Database) => voi
         WHERE outlet = 'THE BOSS CLUB';
     `),
   },
+  { version: 5, apply: installCardExpiryGuards },
 ];
+
+export function installCardExpiryGuards(db: Database.Database): void {
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS card_expiry_requires_funds
+    BEFORE INSERT ON card_ledger
+    WHEN NEW.type = 'EXPIRY' AND NEW.direction = 'DEBIT'
+    BEGIN
+      SELECT CASE WHEN NEW.paid_amount > MAX(0, COALESCE(SUM(
+                    CASE direction WHEN 'CREDIT' THEN paid_amount ELSE -paid_amount END), 0))
+          OR NEW.bonus_amount > MAX(0, COALESCE(SUM(
+                    CASE direction WHEN 'CREDIT' THEN bonus_amount ELSE -bonus_amount END), 0))
+        THEN RAISE(ABORT, 'Card expiry exceeds its funded ledger balance') END
+        FROM card_ledger
+       WHERE card_id = NEW.card_id AND created_at <= NEW.created_at;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS card_expiry_preserve_credits
+    BEFORE DELETE ON card_ledger
+    WHEN OLD.direction = 'CREDIT' AND EXISTS (
+      SELECT 1 FROM card_ledger
+       WHERE card_id = OLD.card_id AND type = 'EXPIRY' AND direction = 'DEBIT'
+         AND created_at >= OLD.created_at
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'Card credit has expiry history; use a ledger adjustment');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS card_expiry_preserve_credit_amount
+    BEFORE UPDATE OF card_id, direction, paid_amount, bonus_amount, created_at ON card_ledger
+    WHEN OLD.direction = 'CREDIT'
+      AND (NEW.card_id <> OLD.card_id OR NEW.direction <> OLD.direction
+        OR NEW.paid_amount < OLD.paid_amount OR NEW.bonus_amount < OLD.bonus_amount
+        OR NEW.created_at > OLD.created_at)
+      AND EXISTS (
+        SELECT 1 FROM card_ledger
+         WHERE card_id = OLD.card_id AND type = 'EXPIRY' AND direction = 'DEBIT'
+           AND created_at >= OLD.created_at
+      )
+    BEGIN
+      SELECT RAISE(ABORT, 'Card credit has expiry history; use a ledger adjustment');
+    END;
+  `);
+}
 
 export function migrate(db: Database.Database): void {
   const version = () => Number(db.pragma("user_version", { simple: true }));
